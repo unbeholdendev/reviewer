@@ -27,6 +27,7 @@ export const ForgejoPull = z.object({
   title: z.string(),
   body: z.string(),
   created_at: z.string(),
+  labels: z.array(z.object({ name: z.string() })).nullish(),
 });
 export const toPull = ({ base, head, user, title, body, created_at }: z.infer<typeof ForgejoPull>): Pull => ({
   base: base.sha,
@@ -58,7 +59,7 @@ export type Forgejo = {
   login: string;
   react(pr: PR): Promise<void>;
   reactComment(pr: PR, comment: number): Promise<void>;
-  pull(pr: PR): Promise<Pull>;
+  pull(pr: PR): Promise<Pull & { labels?: string[] }>;
   comment(pr: PR, body: string): Promise<void>;
   createReview(pr: PR, review: { event: "COMMENT"; body: string; comments: InlineComment[] }): Promise<void>;
   reviews(pr: PR): Promise<{ id: number; user: string; body: string; at: string }[]>;

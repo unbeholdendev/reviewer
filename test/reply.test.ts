@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import { pull_request } from "./fixtures/pull_request.opened.json";
 import { send, setup } from "./harness";
 
 const pr = { owner: "unbeholden", repo: "reviewer", number: 27 };
@@ -25,6 +26,7 @@ test("a PR comment mentioning the bot gets 👀, then a reply from the diff and 
   await send(app, "issue_comment", mention);
   await app.idle();
   expect(calls).toEqual([
+    { adapter: "forgejo", method: "pull", args: [pr] },
     { adapter: "forgejo", method: "reviews", args: [pr] },
     { adapter: "forgejo", method: "reactComment", args: [pr, 99] },
     { adapter: "forgejo", method: "pull", args: [pr] },
@@ -64,7 +66,7 @@ test("comments that don't mention the bot, edits, and issue comments are ignored
   await send(app, "issue_comment", { ...mention, action: "edited" });
   await send(app, "issue_comment", { ...mention, is_pull: false, issue: { number: 27, pull_request: null } });
   await app.idle();
-  expect(calls.filter((c) => !["reviews", "comments"].includes(c.method))).toEqual([]);
+  expect(calls.map((c) => c.method)).toEqual(["pull", "reviews", "pull", "reviews"]);
 });
 
 const botComment = (id: number, user: string, body: string) => ({
@@ -179,4 +181,44 @@ test('"review again" without the mention is not a command', async () => {
   await send(app, "issue_comment", again("please review again"));
   await app.idle();
   expect(writes(calls)).toEqual([]);
+});
+
+test.each([
+  ["review again", again("@reviewer-bot review again"), returns],
+  ["review again with a question", again("@reviewer-bot review again, and why?"), returns],
+  ["a mention", mention, returns],
+  ["a reply in a bot thread", threadReply, threadReturns],
+])("no-review skips %s before loading context", async (_name, payload, responses) => {
+  const { app, calls } = setup({
+    ...responses,
+    "forgejo.pull": { ...shas, labels: ["no-review"] },
+    "agent.review": review,
+  });
+  await send(app, "issue_comment", payload);
+  await app.idle();
+  expect(calls).toEqual([{ adapter: "forgejo", method: "pull", args: [pr] }]);
+});
+
+test("comment dispatch reads the no-review label from the Forgejo pull response", async () => {
+  const fakeFetch = async (input: Parameters<typeof fetch>[0]) => {
+    switch (String(input)) {
+      case "http://forgejo.test/api/v1/user":
+        return Response.json({ login: "reviewer-bot" });
+      case "http://forgejo.test/api/v1/repos/unbeholden/reviewer/pulls/27":
+        return Response.json({ ...pull_request, labels: [{ name: "no-review" }] });
+      default:
+        throw new Error(`Unexpected request: ${input}`);
+    }
+  };
+  const fetchMock = spyOn(globalThis, "fetch").mockImplementation(Object.assign(fakeFetch, { preconnect() {} }));
+  try {
+    const { forgejo } = await import("../src/forgejo");
+    const { app, calls } = setup({ ...returns, "forgejo.pull": forgejo.pull });
+    await send(app, "issue_comment", mention);
+    await app.idle();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(calls).toEqual([{ adapter: "forgejo", method: "pull", args: [pr] }]);
+  } finally {
+    fetchMock.mockRestore();
+  }
 });

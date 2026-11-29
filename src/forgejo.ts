@@ -45,7 +45,8 @@ export const forgejo: Forgejo = {
     await api(`/repos/${owner}/${repo}/issues/comments/${comment}/reactions`, z.unknown(), { content: "eyes" });
   },
   async pull({ owner, repo, number }) {
-    return toPull(await api(`/repos/${owner}/${repo}/pulls/${number}`, ForgejoPull));
+    const pull = await api(`/repos/${owner}/${repo}/pulls/${number}`, ForgejoPull);
+    return { ...toPull(pull), labels: pull.labels?.map(({ name }) => name) };
   },
   async comment({ owner, repo, number }, body) {
     await api(`/repos/${owner}/${repo}/issues/${number}/comments`, ForgejoCreated, { body });

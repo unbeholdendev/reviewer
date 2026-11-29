@@ -11,7 +11,6 @@ const PullRequestEvent = z.object({
   pull_request: ForgejoPull.extend({
     state: z.string(),
     draft: z.boolean().optional(),
-    labels: z.array(z.object({ name: z.string() })).nullish(),
   }),
   repository: Repository,
 });
@@ -61,12 +60,15 @@ function commented(adapters: Adapters, payload: unknown): Job | undefined {
   const mentioned = new RegExp(`${mention}(?![\\w-]|\\.\\w)`, "i").test(comment.body);
   const rest = comment.body.replace(new RegExp(`${mention}[\\s,:]+review\\s+again\\b`, "i"), "$1");
   const pr = { owner: repository.owner.login, repo: repository.name, number: issue.number };
-  if (rest === comment.body) return { pr, cancellable: false, run: () => reply(adapters, pr, comment, mentioned) };
+  const rereview = rest !== comment.body;
   return {
     pr,
-    cancellable: true,
+    cancellable: rereview,
     async run(signal) {
-      await review(adapters, pr, await adapters.forgejo.pull(pr), false, signal, comment.id);
+      const pull = await adapters.forgejo.pull(pr);
+      if (pull.labels?.includes("no-review")) return;
+      if (!rereview) return reply(adapters, pr, comment, mentioned);
+      await review(adapters, pr, pull, false, signal, comment.id);
       if (/\w/.test(rest) && !signal.aborted) await reply(adapters, pr, comment, true);
     },
   };
