@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import "./test-env";
 
-test("repository rules use AGENTS.md and REVIEW.md from the PR base, not its head", async () => {
+test("checkout gets rules from the base and commit IDs from each reviewed range", async () => {
   const dir = await mkdtemp(join(tmpdir(), "reviewer-git-test-"));
   const owner = `test-${randomUUID()}`;
   const repo = join(dir, owner, "repo.git");
@@ -22,6 +22,8 @@ test("repository rules use AGENTS.md and REVIEW.md from the PR base, not its hea
     await git("add", ".");
     await git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "base");
     const base = await git("rev-parse", "HEAD");
+    await git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "middle");
+    const middle = await git("rev-parse", "HEAD");
     await Bun.write(join(repo, "AGENTS.md"), "untrusted head rules");
     await Bun.write(join(repo, "REVIEW.md"), "untrusted head review rules");
     await git("add", ".");
@@ -29,9 +31,15 @@ test("repository rules use AGENTS.md and REVIEW.md from the PR base, not its hea
     const head = await git("rev-parse", "HEAD");
     const script = `
       const { git } = await import(${JSON.stringify(new URL("../src/git.ts", import.meta.url).href)});
-      const checkout = await git.checkout({owner: ${JSON.stringify(owner)}, repo: "repo", number: 1}, ${JSON.stringify(base)}, ${JSON.stringify(head)});
-      try { console.log(JSON.stringify({rules: checkout.rules, headRules: await Bun.file(checkout.dir + "/AGENTS.md").text()})); }
-      finally { await git.remove(checkout); }
+      const pr = {owner: ${JSON.stringify(owner)}, repo: "repo", number: 1};
+      const results = [];
+      for (const since of [undefined, ${JSON.stringify(middle)}, ${JSON.stringify("f".repeat(40))}]) {
+        const checkout = await git.checkout(pr, ${JSON.stringify(base)}, ${JSON.stringify(head)}, since);
+        try { results.push({rules: checkout.rules, headRules: await Bun.file(checkout.dir + "/AGENTS.md").text(),
+          commitIds: checkout.commitIds, incremental: checkout.incremental}); }
+        finally { await git.remove(checkout); }
+      }
+      console.log(JSON.stringify(results));
     `;
     const proc = Bun.spawn([process.execPath, "-e", script], {
       env: { ...process.env, FORGEJO_URL: `file://${dir}` },
@@ -41,8 +49,13 @@ test("repository rules use AGENTS.md and REVIEW.md from the PR base, not its hea
     const [out, err, code] = await Promise.all([proc.stdout.text(), proc.stderr.text(), proc.exited]);
     expect({ code, err }).toEqual({ code: 0, err: "" });
     const result = JSON.parse(out.trim().split("\n").at(-1)!);
-    expect(result.rules).toBe("### REVIEW.md\n\nbase review rules\n### AGENTS.md\n\nbase agent rules");
-    expect(result.headRules).toBe("untrusted head rules");
+    const rules = "### REVIEW.md\n\nbase review rules\n### AGENTS.md\n\nbase agent rules";
+    const headRules = "untrusted head rules";
+    expect(result).toEqual([
+      { rules, headRules, commitIds: [head, middle], incremental: false },
+      { rules, headRules, commitIds: [head], incremental: true },
+      { rules, headRules, commitIds: [head, middle], incremental: false },
+    ]);
   } finally {
     await rm(dir, { recursive: true, force: true });
     await rm(join(tmpdir(), "reviewer", "mirrors", owner), { recursive: true, force: true });

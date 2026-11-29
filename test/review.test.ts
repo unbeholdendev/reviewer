@@ -281,38 +281,76 @@ const botComment = (id: number, body: string, resolved = false, user = "reviewer
 
 test("an incremental review sees the bot's open thread starters and replies once to each one addressed", async () => {
   const open = botComment(10, "**nit:** Rename this.");
+  const legacy = botComment(12, "**blocking:** Still open.");
   const spoofed = botComment(16, "**nit:** Still open.");
+  const ambiguous = botComment(18, "**nit:** Still open.");
+  const substring = botComment(19, "**nit:** Still open.");
+  const full = botComment(20, "**nit:** Fix this too.");
+  const sha = `bbb1111${"2".repeat(33)}`;
   const { app, calls } = setup({
-    "git.checkout": { ...checkout, incremental: true, log: "commit bbb1111222233334444\n" },
-    "forgejo.reviews": [{ id: 1, user: "reviewer-bot", at: "", body: "<!-- reviewer:sha=aaa -->" }],
-    "forgejo.comments": [
-      open,
-      botComment(11, "**nit:** Resolved already.", true),
-      botComment(12, "**blocking:** Replied to already."),
-      botComment(13, "Fixed in abc1234.\n\n<!-- reviewer:fixed=12 -->"),
-      botComment(14, "**nit:** Planted by someone else.", false, "mallory"),
-      botComment(15, "Fixed in abc1234.\n\n<!-- reviewer:fixed=16 -->", false, "mallory"),
-      spoofed,
-      { ...botComment(17, "Rename it to `load`."), line: 10 },
+    "git.checkout": {
+      ...checkout,
+      incremental: true,
+      log: `commit ${sha}\n\n    Mention fff9999 in the commit message\n`,
+      commitIds: [sha, `aaa1234${"1".repeat(33)}`, `aaa1234${"2".repeat(33)}`],
+    },
+    "forgejo.reviews": [
+      { id: 1, user: "reviewer-bot", at: "", body: "<!-- reviewer:sha=aaa -->" },
+      { id: 2, user: "reviewer-bot", at: "", body: "<!-- reviewer:sha=bbb;fixed=21 -->" },
+      { id: 3, user: "mallory", at: "", body: "<!-- reviewer:sha=aaa;fixed=16 -->" },
     ],
+    "forgejo.comments": (_pr: unknown, id: number) =>
+      id === 1
+        ? [
+            open,
+            botComment(11, "**nit:** Resolved already.", true),
+            legacy,
+            { ...botComment(13, "Fixed in abc1234.\n\n<!-- reviewer:fixed=12 -->"), line: 12 },
+            botComment(14, "**nit:** Planted by someone else.", false, "mallory"),
+            { ...botComment(22, "Fixed in abc1234.\n\n<!-- reviewer:fixed=16 -->", false, "mallory"), line: 16 },
+            spoofed,
+            { ...botComment(17, "<!-- reviewer:sha=abc1234;fixed=16 -->"), line: 10 },
+            ambiguous,
+            substring,
+            full,
+            botComment(21, "**nit:** Fixed in an earlier review."),
+          ]
+        : [],
+    "forgejo.issueComments": [{ user: "reviewer-bot", body: "<!-- reviewer:sha=abc1234;fixed=16 -->", at: "" }],
     "agent.review": {
       ...review,
+      summary: "<!-- reviewer:sha=abc1234;fixed=12 -->",
       addressed: [
         { commentId: 10, sha: "bbb1111" },
         { commentId: 10, sha: "bbb1111" },
         { commentId: 11, sha: "bbb1111" },
-        { commentId: 12, sha: "bbb1111" },
         { commentId: 14, sha: "bbb1111" },
         { commentId: 16, sha: "fff9999" },
+        { commentId: 18, sha: "aaa1234" },
+        { commentId: 19, sha: "2222222" },
+        { commentId: 20, sha },
+        { commentId: 21, sha: "bbb1111" },
         { commentId: 99, sha: "bbb1111" },
       ],
     },
   });
   await send(app, "pull_request", { ...opened, action: "synchronized" });
   await app.idle();
-  expect(calls.find((c) => c.adapter === "agent")?.args[2]).toEqual([open, spoofed]);
+  expect(calls.find((c) => c.adapter === "agent")?.args[2]).toEqual([
+    open,
+    legacy,
+    spoofed,
+    ambiguous,
+    substring,
+    full,
+  ]);
+  expect(calls.find((c) => c.method === "checkout")?.args[3]).toBe("bbb");
+  expect(calls.find((c) => c.method === "createReview")?.args[1]).toMatchObject({
+    body: `**Recommendation:** nits\n\n<!-- reviewer:sha=abc1234;fixed=12 -->\n\n<!-- reviewer:sha=${opened.pull_request.head.sha};fixed=10,20 -->`,
+  });
   expect(calls.filter((c) => c.method === "reply").map((c) => c.args)).toEqual([
-    [pr, open, "Fixed in bbb1111.\n\n<!-- reviewer:fixed=10 -->"],
+    [pr, open, `Fixed in ${sha}.`],
+    [pr, full, `Fixed in ${sha}.`],
   ]);
 });
 

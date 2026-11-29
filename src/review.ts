@@ -12,7 +12,7 @@ import {
 } from "./types";
 
 const largePR = 3000;
-const fixReply = /^Fixed in \w+\.\n\n<!-- reviewer:fixed=(\d+) -->$/;
+const reviewFooter = /<!-- reviewer:sha=(\w+)(?:;fixed=(\d+(?:,\d+)*))? -->$/;
 
 export async function review(
   adapters: Adapters,
@@ -51,12 +51,12 @@ async function run(
   }
   const [reviews, notes] = await Promise.all([forgejo.reviews(pr), forgejo.issueComments(pr)]);
   const threads = await inlineComments(forgejo, pr, reviews);
-  const mine = pushed ? reviews.filter((r) => r.user === forgejo.login) : [];
-  // anchored: the summary is model output and could echo a marker
-  const since = mine.map((r) => r.body.match(/<!-- reviewer:sha=(\w+) -->$/)?.[1]).findLast(Boolean);
+  const footers = reviews.filter((r) => r.user === forgejo.login).map((r) => r.body.match(reviewFooter));
+  const since = pushed ? footers.map((footer) => footer?.[1]).findLast(Boolean) : undefined;
   const checkout = await git.checkout(pr, base, head, since);
   try {
-    const open = checkout.incremental ? openComments(forgejo.login, threads) : [];
+    const fixed = new Set(footers.flatMap((footer) => footer?.[2]?.split(",").map(Number) ?? []));
+    const open = checkout.incremental ? openComments(forgejo.login, threads, fixed) : [];
     const diff = withoutSkipped(checkout.diff);
     const changed = changedLines(diff);
     const large = changed > largePR;
@@ -87,9 +87,17 @@ async function run(
       body += `\n\n_Partial review: this PR has ${changed} changed lines, so only the key files were reviewed._`;
     if (outside.length)
       body += `\n\n**Outside the diff:**\n\n${outside.map((c) => `- \`${c.path}:${c.line}\` ${label(c)}`).join("\n")}`;
-    body += `\n\n<!-- reviewer:sha=${head} -->`;
+    const fixes = new Map<BotComment, string>();
+    for (const { commentId, sha } of addressed) {
+      const finding = open.find((c) => c.id === commentId);
+      if (!finding || fixes.has(finding)) continue;
+      const matches = checkout.commitIds.filter((id) => id.startsWith(sha));
+      if (matches.length === 1 && matches[0]) fixes.set(finding, matches[0]);
+    }
+    const fixedIds = Array.from(fixes.keys(), (c) => c.id).join(",");
+    body += `\n\n<!-- reviewer:sha=${head}${fixedIds ? `;fixed=${fixedIds}` : ""} -->`;
     console.log(
-      `${key(pr)}: ${recommendation}, ${inline.length} inline, ${outside.length} outside the diff, ${all.length - comments.length} on skipped files, ${addressed.length} addressed`,
+      `${key(pr)}: ${recommendation}, ${inline.length} inline, ${outside.length} outside the diff, ${all.length - comments.length} on skipped files, ${fixes.size} addressed`,
     );
     if (signal.aborted) return;
     await forgejo.createReview(pr, {
@@ -101,10 +109,7 @@ async function run(
         body: label(c),
       })),
     });
-    for (const c of open) {
-      const fix = addressed.find((a) => a.commentId === c.id && checkout.log.includes(a.sha));
-      if (fix) await forgejo.reply(pr, c, `Fixed in ${fix.sha}.\n\n<!-- reviewer:fixed=${c.id} -->`);
-    }
+    for (const [finding, sha] of fixes) await forgejo.reply(pr, finding, `Fixed in ${sha}.`);
   } finally {
     await git.remove(checkout);
   }
@@ -169,12 +174,9 @@ function conversation(description: Note, ...notes: Note[][]) {
   return [description, ...notes.flat()].filter((n) => n.body).sort((a, b) => a.at.localeCompare(b.at));
 }
 
-function openComments(login: string, all: BotComment[]) {
-  const bot = all.filter((c) => c.user === login);
-  const fixed = new Set(bot.map((c) => Number(c.body.match(fixReply)?.[1])));
-  return bot.filter(
-    (c) =>
-      !c.resolved && !fixed.has(c.id) && !fixReply.test(c.body) && !all.some((o) => o.id < c.id && sameThread(o, c)),
+function openComments(login: string, all: BotComment[], fixed: Set<number>) {
+  return all.filter(
+    (c) => c.user === login && !c.resolved && !fixed.has(c.id) && !all.some((o) => o.id < c.id && sameThread(o, c)),
   );
 }
 

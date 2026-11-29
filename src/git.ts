@@ -49,7 +49,9 @@ export const git: Git = {
           () => "",
         ));
       const diff = await run("-C", mirror, "diff", from ? `${from}..${head}` : `${base}...${head}`);
-      const log = await run("-C", mirror, "log", `${from || base}..${head}`);
+      const range = `${from || base}..${head}`;
+      const [log, ids] = await Promise.all([run("-C", mirror, "log", range), run("-C", mirror, "rev-list", range)]);
+      const commitIds = ids.trim().split("\n").filter(Boolean);
       const rules = await Promise.all(
         ["REVIEW.md", "AGENTS.md"].map((f) =>
           run("-C", mirror, "show", `${base}:${f}`).then(
@@ -60,7 +62,7 @@ export const git: Git = {
       );
       const dir = join(root, "worktrees", randomUUID());
       await run("-C", mirror, "worktree", "add", "--detach", dir, head);
-      return { dir, diff, log, rules: rules.filter(Boolean).join("\n"), incremental: !!from };
+      return { dir, diff, log, commitIds, rules: rules.filter(Boolean).join("\n"), incremental: !!from };
     });
   },
 

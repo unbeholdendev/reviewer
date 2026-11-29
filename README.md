@@ -13,6 +13,8 @@ This is a mirror of my self-hosted repo.
 - Skips PRs labelled `no-review`, and lockfiles and vendored code.
 - Reacts 👀 when it starts.
 
+Fix state comes from the bot's review footer. A cited SHA must identify one commit in the reviewed range. Older reviews still mark where the next review starts. Older "Fixed in …" replies stay visible, and their findings may be reviewed again unless the thread was resolved in Forgejo.
+
 It reads `REVIEW.md` and `AGENTS.md` from the PR base as the repository's rules.
 
 ## Safety

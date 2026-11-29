@@ -68,7 +68,7 @@ export type Forgejo = {
   issueComments(pr: PR): Promise<Note[]>;
 };
 export type Git = {
-  checkout(pr: PR, base: string, head: string, since?: string): Promise<Checkout>;
+  checkout(pr: PR, base: string, head: string, since?: string): Promise<Checkout & { commitIds: string[] }>;
   remove(checkout: Checkout): Promise<void>;
 };
 export type Agent = {
