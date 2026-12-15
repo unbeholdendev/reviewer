@@ -183,6 +183,15 @@ test('"review again" without the mention is not a command', async () => {
   expect(writes(calls)).toEqual([]);
 });
 
+test("a mention or command quoted in code is neither answered nor run", async () => {
+  const { app, calls } = setup({ ...returns, "agent.review": review });
+  await send(app, "issue_comment", again("Fixed. The `@reviewer-bot review again` comment needs no change."));
+  await send(app, "issue_comment", again("Run:\n\n```\n@reviewer-bot review again\n```"));
+  await send(app, "issue_comment", again("Run:\n\n~~~\n@reviewer-bot review again\n~~~"));
+  await app.idle();
+  expect(writes(calls)).toEqual([]);
+});
+
 test.each([
   ["review again", again("@reviewer-bot review again"), returns],
   ["review again with a question", again("@reviewer-bot review again, and why?"), returns],

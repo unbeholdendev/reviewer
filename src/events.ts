@@ -57,10 +57,11 @@ function commented(adapters: Adapters, payload: unknown): Job | undefined {
   if (action !== "created" || !is_pull) return;
   // not part of an email or a longer login; a trailing full stop ends the sentence
   const mention = `(^|[^\\w@])@${login}`;
-  const mentioned = new RegExp(`${mention}(?![\\w-]|\\.\\w)`, "i").test(comment.body);
-  const rest = comment.body.replace(new RegExp(`${mention}[\\s,:]+review\\s+again\\b`, "i"), "$1");
+  const prose = comment.body.replace(/(```|~~~)[\s\S]*?(\1|$)|`[^`]*`/g, "");
+  const mentioned = new RegExp(`${mention}(?![\\w-]|\\.\\w)`, "i").test(prose);
+  const rest = prose.replace(new RegExp(`${mention}[\\s,:]+review\\s+again\\b`, "i"), "$1");
   const pr = { owner: repository.owner.login, repo: repository.name, number: issue.number };
-  const rereview = rest !== comment.body;
+  const rereview = rest !== prose;
   return {
     pr,
     cancellable: rereview,

@@ -8,7 +8,7 @@ This is a mirror of my self-hosted repo.
 
 - Reviews a PR when it is opened, reopened, or taken out of draft (a title that drops its `WIP:` or `[WIP]` prefix). Posts a review with a recommendation, a summary and inline comments.
 - Reviews again on each push, looking only at the new commits. A new push cancels a review still running for the old one. Replies "Fixed in …" to its own comments the new commits fix.
-- Answers when someone mentions it in a PR comment, or replies in a thread it started.
+- Answers when someone mentions it in a PR comment, outside code, or replies in a thread it started.
 - Reviews on demand: `@<bot> review again`.
 - Skips PRs labelled `no-review`, and lockfiles and vendored code.
 - Reacts 👀 when it starts.
