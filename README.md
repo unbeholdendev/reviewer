@@ -21,7 +21,7 @@ It reads `REVIEW.md` and `AGENTS.md` from the PR base as the repository's rules.
 
 ## Safety
 
-The PR is untrusted. Each CLI runs in an empty temporary directory and gets the checkout as an extra directory, so it loads no settings, hooks, MCP servers, skills or context files from the PR. Repository rules come from the PR base, not its head. Each CLI gets only `PATH`, `HOME` and its own credential directory in its environment, not the bot's Forgejo token.
+The PR is untrusted. Each CLI runs in an empty temporary directory and gets the checkout as an extra directory, so it loads no settings, hooks, MCP servers, skills or context files from the PR. Repository rules come from the PR base, not its head. Each CLI gets only `PATH` and its own credential directory in its environment, which is also its `HOME`, not the bot's Forgejo token or the server's home.
 
 - Codex runs shell commands in its sandbox with a permission profile that can read only system files, the checkout and Codex itself. It cannot write, reach the network or see `credentials/`.
 - Claude Code has only `Read`, `Grep` and `Glob`, in `dontAsk` mode. It denies reads outside the checkout.

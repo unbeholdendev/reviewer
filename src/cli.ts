@@ -138,5 +138,5 @@ export const clis: Record<Cli, Spec> = {
 
 export function environment(cli: Cli): Record<string, string> {
   const { home: variable, env } = clis[cli];
-  return { PATH, HOME: process.env.HOME ?? "/", LANG: "C.UTF-8", [variable]: home(cli), ...env };
+  return { PATH, HOME: home(cli), LANG: "C.UTF-8", [variable]: home(cli), ...env };
 }

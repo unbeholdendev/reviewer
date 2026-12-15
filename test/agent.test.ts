@@ -58,6 +58,7 @@ test("the first model answers, outside the checkout and without the server's sec
   expect(call?.stdin).toContain(`checkout is at ${dir}`);
   expect(call?.stdin).toContain("Why?");
   expect(call?.env.CODEX_HOME).toBe(join(process.env.CREDENTIALS_DIR ?? "", "codex"));
+  expect(call?.env.HOME).toBe(call?.env.CODEX_HOME);
   expect(JSON.stringify(call?.env)).not.toContain(process.env.FORGEJO_TOKEN!);
 });
 
@@ -79,6 +80,7 @@ test("Antigravity reads its prompt from a file and its result after notices", as
   const agy = (await calls()).find((c) => c.name === "agy");
   expect(agy?.args[1]).toBe(`Read ${join(agy?.cwd ?? "", "prompt.md")} and follow it.`);
   expect(agy?.env.GEMINI_HOME).toEndWith("/antigravity");
+  expect(agy?.env.HOME).toBe(agy?.env.GEMINI_HOME);
 });
 
 test("invalid output is retried once on the same model before falling back", async () => {
