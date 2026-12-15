@@ -2,10 +2,17 @@ import { expect, spyOn, test } from "bun:test";
 import opened from "./fixtures/pull_request.opened.json";
 import { send, setup } from "./harness";
 
-const review = { summary: "Adds a signed webhook route.", recommendation: "nits", comments: [], addressed: [] };
+const review = {
+  summary: "Adds a signed webhook route.",
+  recommendation: "nits",
+  comments: [],
+  addressed: [],
+  model: "codex/m",
+};
 const pr = { owner: "unbeholden", repo: "reviewer", number: 27 };
 const checkout = { dir: "/wt", diff: "", log: "", rules: "" };
-const marker = `\n\n<!-- reviewer:sha=${opened.pull_request.head.sha} -->`;
+const signature = "\n\n<sub>Model: `codex/m`</sub>";
+const marker = `${signature}\n\n<!-- reviewer:sha=${opened.pull_request.head.sha} -->`;
 
 test("an opened PR gets a COMMENT review with the summary and recommendation", async () => {
   const { app, calls } = setup({ "git.checkout": checkout, "agent.review": review });
@@ -102,9 +109,9 @@ test("comments on diff lines go inline, others move into the summary", async () 
         "**Outside the diff:**\n\n- `src/a.ts:40` **nit:** Far away.\n- `src/b.ts:1` **blocking:** Not in diff.",
       ].join("\n\n") + marker,
     comments: [
-      { path: "src/a.ts", new_position: 11, body: "**blocking:** Null here." },
-      { path: "src/a.ts", old_position: 11, body: "**nit:** Was fine." },
-      { path: "src/a.ts", new_position: 12, body: "**nit:** Context line." },
+      { path: "src/a.ts", new_position: 11, body: "**blocking:** Null here." + signature },
+      { path: "src/a.ts", old_position: 11, body: "**nit:** Was fine." + signature },
+      { path: "src/a.ts", new_position: 12, body: "**nit:** Context line." + signature },
     ],
   });
 });
@@ -137,7 +144,7 @@ test("lockfiles and vendored files are not reviewed and get no comments", async 
   expect(calls.find((c) => c.method === "createReview")?.args[1]).toEqual({
     event: "COMMENT",
     body: `**Recommendation:** nits\n\nAdds a signed webhook route.${marker}`,
-    comments: [{ path: "src/a.ts", new_position: 1, body: "**nit:** Real." }],
+    comments: [{ path: "src/a.ts", new_position: 1, body: "**nit:** Real." + signature }],
   });
 });
 
@@ -346,11 +353,11 @@ test("an incremental review sees the bot's open thread starters and replies once
   ]);
   expect(calls.find((c) => c.method === "checkout")?.args[3]).toBe("bbb");
   expect(calls.find((c) => c.method === "createReview")?.args[1]).toMatchObject({
-    body: `**Recommendation:** nits\n\n<!-- reviewer:sha=abc1234;fixed=12 -->\n\n<!-- reviewer:sha=${opened.pull_request.head.sha};fixed=10,20 -->`,
+    body: `**Recommendation:** nits\n\n<!-- reviewer:sha=abc1234;fixed=12 -->${signature}\n\n<!-- reviewer:sha=${opened.pull_request.head.sha};fixed=10,20 -->`,
   });
   expect(calls.filter((c) => c.method === "reply").map((c) => c.args)).toEqual([
-    [pr, open, `Fixed in ${sha}.`],
-    [pr, full, `Fixed in ${sha}.`],
+    [pr, open, `Fixed in ${sha}.${signature}`],
+    [pr, full, `Fixed in ${sha}.${signature}`],
   ]);
 });
 
@@ -389,7 +396,7 @@ test("an incremental review moves comments on removed lines into the summary", a
   await app.idle();
   expect(calls.find((c) => c.method === "createReview")?.args[1]).toMatchObject({
     body: `**Recommendation:** nits\n\nAdds a signed webhook route.\n\n**Outside the diff:**\n\n- \`src/a.ts:1\` **nit:** Was fine.${marker}`,
-    comments: [{ path: "src/a.ts", new_position: 1, body: "**nit:** New." }],
+    comments: [{ path: "src/a.ts", new_position: 1, body: "**nit:** New." + signature }],
   });
 });
 

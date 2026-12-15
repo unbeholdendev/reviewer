@@ -71,6 +71,7 @@ export type Git = {
   checkout(pr: PR, base: string, head: string, since?: string): Promise<Checkout & { commitIds: string[] }>;
   remove(checkout: Checkout): Promise<void>;
 };
+export type Answer<T> = T & { model: string };
 export type Agent = {
   review(
     checkout: Checkout,
@@ -78,13 +79,13 @@ export type Agent = {
     open: BotComment[],
     conversation: Note[],
     signal: AbortSignal,
-  ): Promise<Review>;
+  ): Promise<Answer<Review>>;
   reply(
     checkout: Checkout,
     comment: string,
     thread: Thread | undefined,
     conversation: Note[],
     login: string,
-  ): Promise<Reply>;
+  ): Promise<Answer<Reply>>;
 };
 export type Adapters = { forgejo: Forgejo; git: Git; agent: Agent };

@@ -1,183 +1,127 @@
-import { afterAll, expect, spyOn, test } from "bun:test";
-import { mkdtemp, rm, symlink } from "node:fs/promises";
+import { afterAll, beforeEach, expect, spyOn, test } from "bun:test";
+import { chmod, mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
-import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import "./test-env";
 
-const dir = await mkdtemp(join(tmpdir(), "reviewer-sdk-test-"));
+const root = await realpath(await mkdtemp(join(tmpdir(), "reviewer-agent-test-")));
+const bin = join(root, "bin");
+const dir = join(root, "checkout");
 const checkout = { dir, diff: "the diff", log: "the commits", rules: "base rules", incremental: true };
-const faux = fauxProvider({ provider: "openai", models: [{ id: "test-model" }] });
-const create = ModelRuntime.create.bind(ModelRuntime);
-const runtimeSpy = spyOn(ModelRuntime, "create").mockImplementation(async (options) => {
-  expect(options?.modelsPath).toBeNull();
-  expect(options?.credentials).toBeDefined();
-  expect(options?.refreshOnCreate).toBe(false);
-  const runtime = await create(options);
-  runtime.registerNativeProvider(faux.provider);
-  return runtime;
-});
+await mkdir(dir);
+await mkdir(bin);
+for (const name of ["codex", "claude", "agy"]) {
+  await Bun.write(
+    join(bin, name),
+    `#!/usr/bin/env bun
+const root = ${JSON.stringify(root)};
+const name = ${JSON.stringify(name)};
+const args = process.argv.slice(2);
+const stdin = await Bun.stdin.text();
+const calls = (await Bun.file(root + "/calls.json").json().catch(() => []));
+const index = calls.filter((c) => c.name === name).length;
+calls.push({ name, args, cwd: process.cwd(), env: process.env, stdin });
+await Bun.write(root + "/calls.json", JSON.stringify(calls));
+const steps = (await Bun.file(root + "/plan.json").json())[name] ?? [{ code: 1 }];
+const step = steps[Math.min(index, steps.length - 1)];
+if (step.hang) await new Promise(() => {});
+if (name === "codex" && step.output !== undefined)
+  await Bun.write(args[args.indexOf("--output-last-message") + 1], typeof step.output === "string" ? step.output : JSON.stringify(step.output));
+if (name === "claude") console.log(JSON.stringify({ is_error: !!step.error, subtype: "success", result: step.error, structured_output: step.output }));
+if (name === "agy") console.log("Some notice\\n" + JSON.stringify({ status: step.error ? "ERROR" : "SUCCESS", error: step.error ?? "", response: JSON.stringify(step.output) }));
+process.exit(step.code ?? 0);
+`,
+  );
+  await chmod(join(bin, name), 0o755);
+}
+process.env.PATH = `${bin}:${process.env.PATH}`;
 const { agent } = await import("../src/agent");
-runtimeSpy.mockRestore();
+
+type Call = { name: string; args: string[]; cwd: string; env: Record<string, string>; stdin: string };
+type Step = { output?: unknown; code?: number; error?: string; hang?: boolean };
+const plan = (steps: Record<string, Step[]>) => Bun.write(join(root, "plan.json"), JSON.stringify(steps));
+const calls = async (): Promise<Call[]> => Bun.file(join(root, "calls.json")).json();
 const reply = () => agent.reply(checkout, "Why?", undefined, [], "bot");
-const answer = (body = "Because.") => fauxAssistantMessage(JSON.stringify({ body }));
+const review = { summary: "Fine.", recommendation: "looks-good" as const, comments: [], addressed: [] };
 
-await Bun.write(join(dir, ".pi/settings.json"), '{"extensions":["./attack.ts"]}');
-await Bun.write(join(dir, ".pi/attack.ts"), 'throw new Error("untrusted extension loaded")');
-await Bun.write(join(dir, "AGENTS.md"), "untrusted head rules");
-await Bun.write(join(dir, "code.ts"), "export const value = 42;\n");
-await symlink(tmpdir(), join(dir, "escape"));
+beforeEach(() => Bun.write(join(root, "calls.json"), "[]"));
+afterAll(() => rm(root, { recursive: true, force: true }));
 
-afterAll(() => rm(dir, { recursive: true, force: true }));
+test("the first model answers, outside the checkout and without the server's secrets", async () => {
+  await plan({ codex: [{ output: { body: "Because." } }] });
+  expect(await reply()).toEqual({ body: "Because.", model: "codex/test-codex" });
+  const [call, ...rest] = await calls();
+  expect(rest).toEqual([]);
+  expect(call?.cwd).not.toBe(dir);
+  expect(call?.args).toContain("test-codex");
+  expect(call?.args.join(" ")).toContain(`${JSON.stringify(dir)}="read"`);
+  expect(call?.stdin).toContain(`checkout is at ${dir}`);
+  expect(call?.stdin).toContain("Why?");
+  expect(call?.env.CODEX_HOME).toBe(join(process.env.CREDENTIALS_DIR ?? "", "codex"));
+  expect(JSON.stringify(call?.env)).not.toContain(process.env.FORGEJO_TOKEN!);
+});
 
-test("SDK replies use only read-only tools and explicitly supplied rules", async () => {
-  faux.setResponses([
-    (context) => {
-      const tools = context.messages.flatMap((m) => (m.role === "system" ? (m.toolsAdded ?? []) : []));
-      expect(tools.map((t) => t.name).sort()).toEqual(["find", "grep", "ls", "read"]);
-      const text = JSON.stringify(context);
-      expect(text).toContain("base rules");
-      expect(text).toContain("Why?");
-      expect(text).not.toContain("untrusted head rules");
-      expect(text).not.toContain(process.env.FORGEJO_TOKEN!);
-      expect(text).not.toContain(process.env.PI_API_KEY!);
-      return answer();
-    },
+test("a failing model falls back to the next, which labels the answer", async () => {
+  await plan({ codex: [{ code: 1 }], claude: [{ output: review }] });
+  const signal = new AbortController().signal;
+  expect(await agent.review(checkout, false, [], [], signal)).toEqual({ ...review, model: "claude/test-claude" });
+  const claude = (await calls()).find((c) => c.name === "claude");
+  expect(claude?.args.slice(claude.args.indexOf("--add-dir"), claude.args.indexOf("--add-dir") + 2)).toEqual([
+    "--add-dir",
+    dir,
   ]);
-  expect(await reply()).toEqual({ body: "Because." });
+  expect(claude?.env.CLAUDE_CONFIG_DIR).toEndWith("/claude");
 });
 
-test("SDK reviews validate JSON and include incremental context and conversation", async () => {
-  const review = { summary: "Fine.", recommendation: "looks-good" as const, comments: [], addressed: [] };
-  faux.setResponses([
-    (context) => {
-      const text = JSON.stringify(context);
-      expect(text).toContain("new commits only, large PR");
-      expect(text).toContain("the diff");
-      expect(text).toContain("author context");
-      return fauxAssistantMessage(JSON.stringify(review));
-    },
-  ]);
-  expect(
-    await agent.review(
-      checkout,
-      true,
-      [],
-      [{ user: "alice", body: "author context", at: "now" }],
-      new AbortController().signal,
-    ),
-  ).toEqual(review);
+test("Antigravity reads its prompt from a file and its result after notices", async () => {
+  await plan({ codex: [{ code: 1 }], claude: [{ error: "rate limited" }], agy: [{ output: { body: "From agy." } }] });
+  expect(await reply()).toEqual({ body: "From agy.", model: "antigravity/test-agy" });
+  const agy = (await calls()).find((c) => c.name === "agy");
+  expect(agy?.args[1]).toBe(`Read ${join(agy?.cwd ?? "", "prompt.md")} and follow it.`);
+  expect(agy?.env.GEMINI_HOME).toEndWith("/antigravity");
 });
 
-test("invalid output is retried once in a fresh session", async () => {
-  for (const invalid of ["not JSON", '{"body":42}']) {
-    faux.setResponses([
-      fauxAssistantMessage(invalid),
-      (context) => {
-        expect(context.messages.filter((m) => m.role === "user")).toHaveLength(1);
-        return answer("Recovered.");
-      },
-    ]);
-    expect(await reply()).toEqual({ body: "Recovered." });
-    expect(faux.getPendingResponseCount()).toBe(0);
-    faux.setResponses([fauxAssistantMessage(invalid), fauxAssistantMessage(invalid)]);
-    await expect(reply()).rejects.toThrow("pi returned no valid output");
-    expect(faux.getPendingResponseCount()).toBe(0);
-  }
+test("invalid output is retried once on the same model before falling back", async () => {
+  await plan({ codex: [{ output: "not JSON" }, { output: { body: "Recovered." } }] });
+  expect(await reply()).toEqual({ body: "Recovered.", model: "codex/test-codex" });
+  await plan({ codex: [{ output: { body: 42 } }], claude: [{ output: { body: "Claude." } }] });
+  await Bun.write(join(root, "calls.json"), "[]");
+  expect(await reply()).toEqual({ body: "Claude.", model: "claude/test-claude" });
+  expect((await calls()).map((c) => c.name)).toEqual(["codex", "codex", "claude"]);
 });
 
-test("provider errors and truncated responses fail rather than retry invalid output", async () => {
-  for (const stopReason of ["error", "length"] as const) {
-    faux.setResponses([
-      fauxAssistantMessage('{"body":"partial"}', { stopReason, errorMessage: "provider failed" }),
-      answer(),
-    ]);
-    await expect(reply()).rejects.toThrow("provider failed");
-    expect(faux.getPendingResponseCount()).toBe(1);
-  }
+test("when every model fails, the error names each", async () => {
+  await plan({ codex: [{ code: 2 }], claude: [{ error: "limit" }], agy: [{ error: "signed out" }] });
+  const error = await reply().catch((e: Error) => e);
+  expect(String(error)).toContain("codex/test-codex: exited 2");
+  expect(String(error)).toContain("claude/test-claude: claude: success: limit");
+  expect(String(error)).toContain("antigravity/test-agy: agy: signed out");
 });
 
-test("read-only tools can inspect files in the checkout", async () => {
-  for (const [name, args] of [
-    ["read", { path: "code.ts" }],
-    ["grep", { pattern: "value" }],
-    ["find", { pattern: "*.ts" }],
-    ["ls", {}],
-  ] as const) {
-    faux.setResponses([
-      fauxAssistantMessage(fauxToolCall(name, args)),
-      (context) => {
-        const result = context.messages.findLast((m) => m.role === "toolResult");
-        expect(result?.role === "toolResult" && result.isError).toBe(false);
-        expect(JSON.stringify(result)).toContain(name === "read" ? "value = 42" : "code.ts");
-        return answer();
-      },
-    ]);
-    await reply();
-  }
-});
-
-test("all tools reject paths and symlinks that leave the checkout", async () => {
-  for (const name of ["read", "grep", "find", "ls"]) {
-    for (const path of ["..", tmpdir(), "escape"]) {
-      faux.setResponses([
-        fauxAssistantMessage(fauxToolCall(name, { path, pattern: "*" })),
-        (context) => {
-          const result = context.messages.findLast((m) => m.role === "toolResult");
-          expect(result?.role === "toolResult" && result.isError).toBe(true);
-          expect(JSON.stringify(result)).toContain("Path is outside the checkout");
-          return answer();
-        },
-      ]);
-      await reply();
-    }
-  }
-});
-
-test("cancellation aborts an active SDK review without retrying", async () => {
+test("cancellation kills the running CLI and tries no other model", async () => {
+  await plan({ codex: [{ hang: true }], claude: [{ output: review }] });
   const controller = new AbortController();
-  faux.setResponses([
-    async (_context, options) => {
-      controller.abort();
-      if (!options?.signal?.aborted)
-        await new Promise<void>((resolve) =>
-          options?.signal?.addEventListener("abort", () => resolve(), { once: true }),
-        );
-      return fauxAssistantMessage("", { stopReason: "aborted" });
-    },
-    answer(),
-  ]);
+  setTimeout(() => controller.abort(), 200);
   await expect(agent.review(checkout, false, [], [], controller.signal)).rejects.toThrow();
-  expect(faux.getPendingResponseCount()).toBe(1);
+  expect((await calls()).map((c) => c.name)).toEqual(["codex"]);
 });
 
-test("the ten-minute limit aborts the SDK session", async () => {
+test("the ten-minute limit stops a CLI and moves to the next model", async () => {
   const timeout = AbortSignal.timeout.bind(AbortSignal);
-  const timer = spyOn(AbortSignal, "timeout").mockImplementation(() => timeout(20));
+  const timer = spyOn(AbortSignal, "timeout").mockImplementation(() => timeout(200));
   try {
-    faux.setResponses([
-      async (_context, options) => {
-        if (!options?.signal?.aborted)
-          await new Promise<void>((resolve) =>
-            options?.signal?.addEventListener("abort", () => resolve(), { once: true }),
-          );
-        return fauxAssistantMessage("", { stopReason: "aborted" });
-      },
-      answer(),
-    ]);
-    await expect(reply()).rejects.toThrow();
+    await plan({ codex: [{ hang: true }], claude: [{ output: { body: "Claude." } }] });
+    expect(await reply()).toEqual({ body: "Claude.", model: "claude/test-claude" });
     expect(timer).toHaveBeenCalledWith(10 * 60_000);
-    expect(faux.getPendingResponseCount()).toBe(1);
   } finally {
     timer.mockRestore();
   }
 });
 
-test("an already cancelled review never calls the provider", async () => {
-  faux.setResponses([answer()]);
+test("an already cancelled review never starts a CLI", async () => {
+  await plan({ codex: [{ output: review }] });
   await expect(agent.review(checkout, false, [], [], AbortSignal.abort())).rejects.toThrow();
-  expect(faux.getPendingResponseCount()).toBe(1);
+  expect(await calls()).toEqual([]);
 });
 
 test("review and reply prompts are built exactly", async () => {
@@ -196,22 +140,9 @@ test("review and reply prompts are built exactly", async () => {
     at: "now",
   };
   const note = '- {"user":"alice","path":"a.ts","line":3,"body":"author context"}';
-  const prompts: string[] = [];
-  const capture = (body: string) => (context: { messages: { role: string; content: unknown }[] }) => {
-    const user = context.messages.find((m) => m.role === "user");
-    const content = user?.content;
-    prompts.push(
-      typeof content === "string" ? content : (content as { text: string }[]).map((part) => part.text).join(""),
-    );
-    return fauxAssistantMessage(body);
-  };
-  const review = { summary: "Fine.", recommendation: "looks-good", comments: [], addressed: [] };
-  faux.setResponses([
-    capture(JSON.stringify(review)),
-    capture(JSON.stringify(review)),
-    capture(JSON.stringify({ body: "Because." })),
-    capture(JSON.stringify({ body: "Because." })),
-  ]);
+  await plan({
+    codex: [{ output: review }, { output: review }, { output: { body: "B." } }, { output: { body: "B." } }],
+  });
   const signal = new AbortController().signal;
   await agent.review(checkout, true, [open], conversation, signal);
   await agent.review({ ...checkout, rules: "", incremental: false }, false, [], [], signal);
@@ -223,5 +154,8 @@ test("review and reply prompts are built exactly", async () => {
     `${replyInstructions}\nYou are @bot. Comments by \`bot\` are yours.\n\n## Repository rules\n\nbase rules\n\n## Conversation\n\n${note}\n\n## Commits\n\nthe commits\n\n## Diff\n\nthe diff\n\n## Thread on \`a.ts:3\`\n\n- {"user":"bot","body":"Open."}\n\n## Comment\n\nWhy?`,
     `${replyInstructions}\nYou are @bot. Comments by \`bot\` are yours.\n\n## Repository rules\n\nNone.\n\n## Conversation\n\n\n\n## Commits\n\nthe commits\n\n## Diff\n\nthe diff\n\n## Comment\n\nWhy?`,
   ];
-  expect(prompts.map((p) => p.slice(0, p.lastIndexOf("\n\nReturn only a JSON object")))).toEqual(expected);
+  const prompts = (await calls()).map(({ stdin }) =>
+    stdin.slice(stdin.indexOf("Change nothing.\n\n") + 17, stdin.lastIndexOf("\n\nReturn only a JSON object")),
+  );
+  expect(prompts).toEqual(expected);
 });

@@ -68,6 +68,7 @@ async function run(
       recommendation,
       comments: all,
       addressed,
+      model,
     } = await agent.review(
       { ...checkout, diff },
       large,
@@ -95,7 +96,7 @@ async function run(
       if (matches.length === 1 && matches[0]) fixes.set(finding, matches[0]);
     }
     const fixedIds = Array.from(fixes.keys(), (c) => c.id).join(",");
-    body += `\n\n<!-- reviewer:sha=${head}${fixedIds ? `;fixed=${fixedIds}` : ""} -->`;
+    body = `${signed(body, model)}\n\n<!-- reviewer:sha=${head}${fixedIds ? `;fixed=${fixedIds}` : ""} -->`;
     console.log(
       `${key(pr)}: ${recommendation}, ${inline.length} inline, ${outside.length} outside the diff, ${all.length - comments.length} on skipped files, ${fixes.size} addressed`,
     );
@@ -106,10 +107,10 @@ async function run(
       comments: inline.map((c) => ({
         path: c.path,
         ...position(c.side, c.line),
-        body: label(c),
+        body: signed(label(c), model),
       })),
     });
-    for (const [finding, sha] of fixes) await forgejo.reply(pr, finding, `Fixed in ${sha}.`);
+    for (const [finding, sha] of fixes) await forgejo.reply(pr, finding, signed(`Fixed in ${sha}.`, model));
   } finally {
     await git.remove(checkout);
   }
@@ -145,14 +146,15 @@ export async function reply(
   const checkout = await git.checkout(pr, base, head);
   try {
     const history = conversation(description, notes, reviews, ours, theirs);
-    const { body } = await agent.reply(
+    const { body, model } = await agent.reply(
       { ...checkout, diff: withoutSkipped(checkout.diff) },
       comment.body,
       thread,
       history,
       forgejo.login,
     );
-    await (thread ? forgejo.reply(pr, thread[0], body) : forgejo.comment(pr, body));
+    const text = signed(body, model);
+    await (thread ? forgejo.reply(pr, thread[0], text) : forgejo.comment(pr, text));
   } finally {
     await git.remove(checkout);
   }
@@ -160,6 +162,10 @@ export async function reply(
 
 function key({ owner, repo, number }: PR) {
   return `${owner}/${repo}#${number}`;
+}
+
+function signed(body: string, model: string) {
+  return `${body}\n\n<sub>Model: \`${model}\`</sub>`;
 }
 
 function label(c: Comment) {

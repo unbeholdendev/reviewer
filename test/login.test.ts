@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { chmod, mkdtemp, rm } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import "./test-env";
@@ -7,117 +7,156 @@ import "./test-env";
 const loginURL = new URL("../src/login.ts", import.meta.url).href;
 const deployPath = new URL("../deploy.sh", import.meta.url).pathname;
 const script = `
-  import { spyOn } from "bun:test";
-  import { fauxProvider } from "@earendil-works/pi-ai";
-  import { ModelRuntime } from "@earendil-works/pi-coding-agent";
   if (process.env.TEST_TTY) {
     Object.defineProperty(process.stdin, "isTTY", {value:true});
     Object.defineProperty(process.stdout, "isTTY", {value:true});
   }
-  const create = ModelRuntime.create.bind(ModelRuntime);
-  const faux = fauxProvider({provider:"openai", models:[{id:"gpt-6.1-sol"}]});
-  spyOn(ModelRuntime, "create").mockImplementation(async options => {
-    const runtime = await create(options);
-    runtime.registerNativeProvider({...faux.provider, auth:{oauth:{
-      name:"Test subscription", isSubscription:true,
-      async login(interaction, options) {
-        interaction.notify({type:"auth_url",url:"https://example.test/login",instructions:"Sign in"});
-        const code = await interaction.prompt({type:"manual_code",message:"Paste redirect URL:"});
-        if (code.trim() !== "approved") throw new Error("Login cancelled");
-        return {type:"oauth",access:"new-access",refresh:"new-refresh",expires:Date.now()+3_600_000,deviceId:options.getDeviceId()};
-      },
-      async refresh(credential) {
-        if (credential.refresh === "revoked") throw new Error("Revoked");
-        return {...credential,access:"new-access",refresh:"new-refresh",expires:Date.now()+3_600_000};
-      },
-      toAuth:async credential => ({apiKey:credential.access}),
-    }}});
-    return runtime;
-  });
   await import(${JSON.stringify(loginURL)});
 `;
 
-async function login(dir: string, input?: string, key = "") {
-  const env = {
-    ...process.env,
-    PI_MODEL: "openai/gpt-6.1-sol",
-    PI_AUTH_FILE: join(dir, "auth.json"),
-    PI_API_KEY: key,
-    TEST_TTY: input === undefined ? "" : "1",
-  };
+const fakes: Record<string, { home: string; status: string; signedIn: string; apiKey: string; signedOut: string }> = {
+  codex: {
+    home: "CODEX_HOME",
+    status: "login status",
+    signedIn: 'console.error("Logged in using ChatGPT")',
+    apiKey: 'console.error("Logged in using an API key")',
+    signedOut: 'console.error("Not logged in"); process.exit(1)',
+  },
+  claude: {
+    home: "CLAUDE_CONFIG_DIR",
+    status: "auth status",
+    signedIn: 'console.log(JSON.stringify({ loggedIn: true, authMethod: "claude.ai" }))',
+    apiKey: 'console.log(JSON.stringify({ loggedIn: true, authMethod: "console" }))',
+    signedOut: 'console.log(JSON.stringify({ loggedIn: false, authMethod: "none" })); process.exit(1)',
+  },
+  agy: {
+    home: "GEMINI_HOME",
+    status: "-p /usage --output-format json",
+    signedIn: 'console.log(JSON.stringify({ status: "SUCCESS" }))',
+    apiKey: 'console.log("Sign in required\\n" + JSON.stringify({ status: "ERROR" }))',
+    signedOut: 'console.log("Sign in required\\n" + JSON.stringify({ status: "ERROR" }))',
+  },
+};
+
+async function setup() {
+  const dir = await mkdtemp(join(tmpdir(), "reviewer-login-test-"));
+  await mkdir(join(dir, "bin"));
+  for (const [name, fake] of Object.entries(fakes)) {
+    await Bun.write(
+      join(dir, "bin", name),
+      `#!/usr/bin/env bun
+const state = process.env.${fake.home} + "/state";
+const args = process.argv.slice(2).join(" ");
+await Bun.write(${JSON.stringify(join(dir, "calls"))}, (await Bun.file(${JSON.stringify(join(dir, "calls"))}).text().catch(() => "")) + "${name} " + args + "\\n");
+if (args === ${JSON.stringify(fake.status)}) {
+  const saved = await Bun.file(state).text().catch(() => "");
+  if (saved === "subscription") { ${fake.signedIn} } else if (saved === "api-key") { ${fake.apiKey} } else { ${fake.signedOut} }
+} else {
+  console.log("Open https://example.test/${name} and paste the code:");
+  const code = (await Bun.stdin.text()).split("\\n")[0];
+  if (code !== "approved") { console.error("Login cancelled"); process.exit(1); }
+  await Bun.write(state, "subscription");
+}
+`,
+    );
+    await chmod(join(dir, "bin", name), 0o755);
+  }
+  return dir;
+}
+
+async function login(dir: string, input?: string, models = process.env.REVIEW_MODELS) {
   const proc = Bun.spawn([process.execPath, "-e", script], {
-    env,
+    env: {
+      ...process.env,
+      PATH: `${join(dir, "bin")}:${process.env.PATH}`,
+      CREDENTIALS_DIR: join(dir, "credentials"),
+      REVIEW_MODELS: models,
+      TEST_TTY: input === undefined ? "" : "1",
+    },
     stdin: "pipe",
     stdout: "pipe",
     stderr: "pipe",
   });
   if (input !== undefined) proc.stdin.write(input);
+  proc.stdin.end();
   const [stdout, stderr, code] = await Promise.all([proc.stdout.text(), proc.stderr.text(), proc.exited]);
-  return { stdout, stderr, code };
+  const calls = (
+    await Bun.file(join(dir, "calls"))
+      .text()
+      .catch(() => "")
+  )
+    .trim()
+    .split("\n")
+    .filter(Boolean);
+  await rm(join(dir, "calls"), { force: true });
+  return { stdout, stderr, code, calls };
 }
 
-const credential = (expires: number, refresh = "old-refresh") => ({
-  openai: { type: "oauth", access: "old-access", refresh, expires },
-});
+const save = (dir: string, cli: string, state: string) => Bun.write(join(dir, "credentials", cli, "state"), state);
 
-test("deployment reuses saved credentials and refreshes expired ones without a terminal", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "reviewer-login-saved-"));
+test("saved subscription sign-ins are reused without a terminal", async () => {
+  const dir = await setup();
   try {
-    for (const expires of [Date.now() + 3_600_000, 0]) {
-      await Bun.write(join(dir, "auth.json"), JSON.stringify(credential(expires)));
-      const result = await login(dir);
-      expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
-      expect(result.stdout).toContain("Saved openai login is ready");
-      expect((await Bun.file(join(dir, "auth.json")).json()).openai.access).toBe(expires ? "old-access" : "new-access");
-      expect(await Bun.file(join(dir, "device-id")).exists()).toBe(false);
-    }
+    for (const cli of ["codex", "claude", "antigravity"]) await save(dir, cli, "subscription");
+    const { code, stdout, calls } = await login(dir);
+    expect(code).toBe(0);
+    expect(stdout).toContain("antigravity: subscription sign-in is ready.");
+    expect(calls).toEqual(["codex login status", "claude auth status", "agy -p /usage --output-format json"]);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
 });
 
-test("deployment prompts for missing or revoked logins and keeps the installation ID", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "reviewer-login-new-"));
+test("each missing sign-in runs its CLI's login, which is saved for the next deploy", async () => {
+  const dir = await setup();
   try {
+    await save(dir, "claude", "subscription");
+    await save(dir, "antigravity", "subscription");
     const first = await login(dir, "approved\n");
-    expect({ code: first.code, stderr: first.stderr }).toEqual({ code: 0, stderr: "" });
-    expect(first.stdout).toContain("https://example.test/login");
-    expect(first.stdout).toContain("Saved openai subscription login");
-    expect(first.stdout).not.toContain("new-refresh");
-    const id = await Bun.file(join(dir, "device-id")).text();
-    expect((await Bun.file(join(dir, "auth.json")).json()).openai.deviceId).toBe(id);
-    await Bun.write(join(dir, "auth.json"), JSON.stringify(credential(0, "revoked")));
-    const second = await login(dir, "approved\n");
-    expect({ code: second.code, stderr: second.stderr }).toEqual({ code: 0, stderr: "" });
-    expect(second.stdout).toContain("sign in again");
-    expect((await Bun.file(join(dir, "auth.json")).json()).openai.deviceId).toBe(id);
+    expect(first.code).toBe(0);
+    expect(first.calls).toContain("codex login --device-auth");
+    expect(first.calls).not.toContain("claude auth login --claudeai");
+    expect(await Bun.file(join(dir, "credentials", "codex", "state")).text()).toBe("subscription");
+    expect(first.stdout).toContain("codex: signed in.");
+    const again = await login(dir);
+    expect(again.code).toBe(0);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
 });
 
-test("a missing login fails clearly without a terminal, and a cancelled login fails", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "reviewer-login-failed-"));
+test("an API-key sign-in does not count as a subscription", async () => {
+  const dir = await setup();
   try {
-    const missing = await login(dir);
-    expect(missing.code).not.toBe(0);
-    expect(missing.stderr).toContain("interactive terminal");
-    const cancelled = await login(dir, "cancel\n");
-    expect(cancelled.code).not.toBe(0);
-    expect(cancelled.stderr).toContain("Login cancelled");
-    expect((await Bun.file(join(dir, "auth.json")).json()).openai).toBeUndefined();
+    await save(dir, "codex", "api-key");
+    await save(dir, "claude", "api-key");
+    const { code, stderr, calls } = await login(dir);
+    expect(code).not.toBe(0);
+    expect(stderr).toContain("codex: subscription sign-in required. Run ./deploy.sh in an interactive terminal.");
+    expect(calls).toEqual(["codex login status"]);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
 });
 
-test("an explicit API key skips subscription setup and does not create credential files", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "reviewer-login-key-"));
+test("a cancelled login fails", async () => {
+  const dir = await setup();
   try {
-    const result = await login(dir, undefined, "model-key");
-    expect(result.code).toBe(0);
-    expect(result.stdout).toContain("skipping subscription login");
-    expect(await Bun.file(join(dir, "auth.json")).exists()).toBe(false);
+    const { code, stderr } = await login(dir, "no\n");
+    expect(code).not.toBe(0);
+    expect(stderr).toContain("codex: no subscription sign-in after login.");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("only the configured CLIs are checked", async () => {
+  const dir = await setup();
+  try {
+    await save(dir, "claude", "subscription");
+    const { code, calls } = await login(dir, undefined, "claude/a,claude/b");
+    expect(code).toBe(0);
+    expect(calls).toEqual(["claude auth status"]);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

@@ -3,11 +3,17 @@ import { existsSync } from "node:fs";
 import { chmod, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Checkout, Note, Review } from "../src/types";
+import type { Answer, Checkout, Note, Review } from "../src/types";
 import { reviewPull } from "./pr";
 
 const clone = await mkdtemp(join(tmpdir(), "reviewer-eval-pr-"));
-const result: Review = { summary: "Fine.", recommendation: "looks-good", comments: [], addressed: [] };
+const result: Answer<Review> = {
+  summary: "Fine.",
+  recommendation: "looks-good",
+  comments: [],
+  addressed: [],
+  model: "codex/m",
+};
 const signal = new AbortController().signal;
 
 function git(...args: string[]) {

@@ -18,7 +18,7 @@ const returns = {
   "forgejo.reviews": [],
   "forgejo.pull": shas,
   "git.checkout": checkout,
-  "agent.reply": { body: "Because." },
+  "agent.reply": { body: "Because.", model: "codex/m" },
 };
 
 test("a PR comment mentioning the bot gets 👀, then a reply from the diff and comment", async () => {
@@ -37,7 +37,7 @@ test("a PR comment mentioning the bot gets 👀, then a reply from the diff and 
       method: "reply",
       args: [checkout, mention.comment.body, undefined, [description], "reviewer-bot"],
     },
-    { adapter: "forgejo", method: "comment", args: [pr, "Because."] },
+    { adapter: "forgejo", method: "comment", args: [pr, "Because.\n\n<sub>Model: `codex/m`</sub>"] },
     { adapter: "git", method: "remove", args: [checkout] },
   ]);
 });
@@ -116,7 +116,7 @@ test("a reply in a bot thread gets 👀, then an answer in that thread with the 
         "reviewer-bot",
       ],
     },
-    { adapter: "forgejo", method: "reply", args: [pr, thread[0], "Because."] },
+    { adapter: "forgejo", method: "reply", args: [pr, thread[0], "Because.\n\n<sub>Model: `codex/m`</sub>"] },
     { adapter: "git", method: "remove", args: [checkout] },
   ]);
 });
@@ -143,7 +143,7 @@ test("replies in threads the bot didn't start are ignored", async () => {
   expect(writes(calls)).toEqual([]);
 });
 
-const review = { summary: "Fine.", recommendation: "looks-good", comments: [], addressed: [] };
+const review = { summary: "Fine.", recommendation: "looks-good", comments: [], addressed: [], model: "codex/m" };
 const again = (body: string) => ({ ...mention, comment: { ...mention.comment, body } });
 
 test('"@bot review again" gets 👀 and a full base..head review, ignoring the SHA marker', async () => {
@@ -172,7 +172,7 @@ test('text after "review again" is also answered as a question', async () => {
     ["reply", body],
   ]);
   expect(calls.filter((c) => c.method === "comment")).toEqual([
-    { adapter: "forgejo", method: "comment", args: [pr, "Because."] },
+    { adapter: "forgejo", method: "comment", args: [pr, "Because.\n\n<sub>Model: `codex/m`</sub>"] },
   ]);
 });
 

@@ -1,6 +1,6 @@
 # reviewer
 
-A code review bot for Forgejo. It reviews pull requests with Pi and answers questions in the comments.
+A code review bot for Forgejo. It reviews pull requests with the Codex, Claude Code and Antigravity CLIs, signed in with your subscriptions, and answers questions in the comments.
 
 This is a mirror of my self-hosted repo.
 
@@ -12,6 +12,8 @@ This is a mirror of my self-hosted repo.
 - Reviews on demand: `@<bot> review again`.
 - Skips PRs labelled `no-review`, and lockfiles and vendored code.
 - Reacts 👀 when it starts.
+- Ends every comment with the model that wrote it.
+- Tries the models in `REVIEW_MODELS` in order. If one fails, hits a limit, returns invalid output twice or runs for 10 minutes, the next one takes over.
 
 Fix state comes from the bot's review footer. A cited SHA must identify one commit in the reviewed range. Older reviews still mark where the next review starts. Older "Fixed in …" replies stay visible, and their findings may be reviewed again unless the thread was resolved in Forgejo.
 
@@ -19,14 +21,18 @@ It reads `REVIEW.md` and `AGENTS.md` from the PR base as the repository's rules.
 
 ## Safety
 
-The PR is untrusted. The bot embeds Pi’s SDK with only `read`, `grep`, `find` and `ls`. These tools reject paths and symlinks outside the checkout. Project settings, context files, extensions, MCP, skills and prompt templates are not loaded. Repository rules come from the PR base, not its head.
+The PR is untrusted. Each CLI runs in an empty temporary directory and gets the checkout as an extra directory, so it loads no settings, hooks, MCP servers, skills or context files from the PR. Repository rules come from the PR base, not its head. Each CLI gets only `PATH`, `HOME` and its own credential directory in its environment, not the bot's Forgejo token.
 
-Sessions and settings stay in memory. Subscription credentials are stored outside the checkout and refreshed by the SDK. Pi runs inside the server process, not a sandbox. Run the bot in a dedicated container with only the credentials and repositories it needs.
+- Codex runs shell commands in its sandbox with a permission profile that can read only system files, the checkout and Codex itself. It cannot write, reach the network or see `credentials/`.
+- Claude Code has only `Read`, `Grep` and `Glob`, in `dontAsk` mode. It denies reads outside the checkout.
+- Antigravity runs in its default mode with deny rules for commands, writes, URLs, MCP, `/proc` and `credentials/`. Headless runs refuse any action that would need approval.
+
+Run the bot in a dedicated container with only the credentials and repositories it needs.
 
 ## Setup
 
 1. Make a Forgejo user for the bot and a token for it with read and write access to repositories and issues.
-2. Use your OpenAI subscription, or set `PI_API_KEY` for API billing.
+2. Have a ChatGPT, Claude and Google account with a subscription for each CLI you use. The bot refuses API-key sign-ins.
 3. Copy `.env.example` to `.env` and fill it in:
 
    | Variable | |
@@ -34,21 +40,20 @@ Sessions and settings stay in memory. Subscription credentials are stored outsid
    | `FORGEJO_URL` | your Forgejo, e.g. `https://forgejo.example.com` |
    | `FORGEJO_TOKEN` | the bot user's token |
    | `WEBHOOK_SECRET` | any random string |
-   | `PI_MODEL` | exact `provider/model-id` from Pi’s built-in catalog; defaults to `openai/gpt-6.1-sol` (GPT-6.1 SOL) |
-   | `PI_AUTH_FILE` | subscription credential file, default `credentials/auth.json` |
-   | `PI_API_KEY` | optional API key; if set, saved credentials are not read |
+   | `REVIEW_MODELS` | comma-separated `cli/model-id` pairs, tried in order. `cli` is `codex`, `claude` or `antigravity`. Default `codex/gpt-6.2-sol,claude/claude-opus-5-5,antigravity/gemini-4-neon-high` |
+   | `CREDENTIALS_DIR` | where sign-ins are saved, default `credentials` |
    | `CONCURRENCY` | reviews at once, default 2 |
 
-4. Run `./deploy.sh` in a terminal from your clone of this repo. It builds the image, checks authentication, asks you to sign in if needed, then starts the bot on port 3000.
+4. Run `./deploy.sh` in a terminal from your clone of this repo. It builds the image, checks each sign-in, asks you to sign in where needed, then starts the bot on port 3000.
 5. Give the bot user access to each repository, and add a webhook to it (or to the org):
    - URL: `http://<host>:3000/webhook`
    - Content type: `application/json`
    - Secret: `WEBHOOK_SECRET`
    - Events: Pull request, Pull request synchronized, and Pull request comments (not Issue comments)
 
-## Deployment and subscription login
+## Deployment and subscription sign-in
 
-Run `./deploy.sh` from a clone of this repo on the deployment host. Git and Docker Compose are the only host dependencies; Pi’s SDK handles login inside a one-off container. To update, run `git pull`, then `./deploy.sh` again.
+Run `./deploy.sh` from a clone of this repo on the deployment host. Git and Docker Compose are the only host dependencies. The image pins Codex and Claude Code in `bun.lock` and Antigravity's `agy` by checksum. To update, run `git pull`, then `./deploy.sh` again.
 
 To pull a prebuilt image instead of building, add an untracked `compose.override.yml` (needs Docker Compose 2.24 or later):
 
@@ -59,30 +64,25 @@ services:
     build: !reset null
 ```
 
-- A usable saved subscription login is reused without prompting. Expired tokens are refreshed and saved.
-- If the login is missing or cannot be refreshed, the command prints an OpenAI sign-in URL. Open it in your browser and sign in with your subscribed account.
-- The browser redirects to a localhost URL. Because login runs in a container, that page may not load. Copy the full final URL from the browser’s address bar and paste it into the deployment terminal. No callback port needs to be exposed.
-- Only after login succeeds does deployment start or update the service. A failed or cancelled login leaves an already running service alone.
+`deploy.sh` runs `bun src/login.ts` in a one-off container. For each CLI in `REVIEW_MODELS` it checks the saved sign-in and, if it is missing or not a subscription, runs that CLI's own login:
 
-Unattended deployment works with usable saved credentials or `PI_API_KEY`. If a new subscription login is needed without a terminal, deployment fails with an instruction to rerun interactively rather than hanging.
+- Codex: `codex login --device-auth` prints a URL and a code. Device code sign-in must be allowed in your ChatGPT security settings.
+- Claude Code: `claude auth login --claudeai` prints a URL. Sign in and paste the code back.
+- Antigravity: `agy` prints a Google sign-in URL. Sign in and paste the code from the page back.
 
-The login check can also be run on its own:
+The service starts only after every sign-in succeeds, so a failed or cancelled sign-in leaves a running service alone. Without a terminal, deployment fails with an instruction to rerun interactively. The check runs on its own with:
 
 ```sh
 docker compose run --rm reviewer bun src/login.ts
 ```
 
-Do not commit or share the credential files, or reuse them in another agent. The check resolves credentials and refreshes expired tokens; it does not make a model request. To force a fresh login before token expiry, remove only `credentials/auth.json` and rerun `./deploy.sh`. Keep `device-id`.
+Compose mounts `./credentials` at `/app/credentials`, with one directory per CLI: `codex`, `claude` and `antigravity`. The CLIs refresh their tokens there, so it must stay writable. Do not commit or share it. To sign in again, remove that CLI's directory and rerun `./deploy.sh`. Your plans' limits and each provider's terms apply.
 
-Leave `PI_API_KEY` unset or empty. The default model is `openai/gpt-6.1-sol`. The SDK uses the subscription login, refreshes access tokens, and saves rotated credentials. Your plan’s limits and OpenAI’s terms still apply.
-
-Compose mounts only `./credentials` at `/app/credentials`. It holds `auth.json` and a stable `device-id` required by OpenAI’s login flow. The directory must stay writable for token refresh and file locks. This persists the login across container restarts without mounting Pi’s configuration or sessions. No Pi CLI is installed or run.
-
-For API billing instead, set `PI_API_KEY` to a key from [OpenAI API keys](https://platform.openai.com/api-keys), or from your chosen provider. This bypasses the credential file; API usage is billed separately from your subscription.
+Compose sets `seccomp=unconfined` because Codex's sandbox needs user namespaces, which Docker's default seccomp profile blocks. On hosts that restrict unprivileged user namespaces, such as Ubuntu 24.04 with AppArmor, also add `apparmor=unconfined`. Without the sandbox, Codex's commands fail and it reviews from the diff alone.
 
 ## Development
 
-Needs [Bun](https://bun.sh), git, ripgrep and fd (`fd-find` on Debian). Pi is a pinned application dependency. Set the variables above in `.env`.
+Needs [Bun](https://bun.sh), git, and `agy` on `PATH` for Antigravity. Codex and Claude Code install with `bun install`. Set the variables above in `.env`.
 
 ```sh
 bun install
@@ -100,7 +100,7 @@ Run the five real-model cases separately from the offline tests:
 bun eval/review.ts
 ```
 
-This calls `agent.review` with the current prompts and your `PI_MODEL` and `PI_AUTH_FILE` or `PI_API_KEY` settings. It makes model requests and may incur API charges. Use a provider-qualified model such as `openai/gpt-6.1-sol` and the subscription setup above, or an API key. `bun eval/review.ts --help` needs no credentials.
+This calls `agent.review` with the current prompts, `REVIEW_MODELS` and the sign-ins in `CREDENTIALS_DIR`. It uses your subscriptions' limits. Each printed review names the model that wrote it. `bun eval/review.ts --help` needs no credentials.
 
 The eval creates local Git repositories, generates diffs and commit logs, and removes each checkout after the review, including on errors. It does not contact Forgejo or fetch Git repositories. Missing Forgejo-only environment variables get inert defaults; model and auth settings are unchanged. Case names and expected findings stay outside the model's input.
 

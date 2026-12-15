@@ -6,4 +6,7 @@ services:
       - ./credentials:/app/credentials
     ports:
       - 3000:3000
+    # Codex sandboxes each command in user namespaces, which Docker's default seccomp profile blocks
+    security_opt:
+      - seccomp=unconfined
     restart: unless-stopped

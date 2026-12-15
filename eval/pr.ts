@@ -52,7 +52,7 @@ async function main() {
   if (args[0] === "--help")
     return console.log(`${usage}
 
-Reviews base...head of a local clone with the real model, using PI_MODEL and PI_AUTH_FILE or PI_API_KEY.
+Reviews base...head of a local clone with the real models in REVIEW_MODELS and the sign-ins in CREDENTIALS_DIR.
 Never partial. Saves the review as JSON. No Forgejo or Git network calls.`);
   const [clone, base, head, output, descriptionFile] = args;
   if (!clone || !base || !head || !output || args.length > 5) throw new Error(usage);

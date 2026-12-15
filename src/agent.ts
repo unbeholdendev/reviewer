@@ -1,123 +1,90 @@
-import { realpath } from "node:fs/promises";
-import { resolve, sep } from "node:path";
-import { type AssistantMessage, InMemoryCredentialStore } from "@earendil-works/pi-ai";
-import {
-  createAgentSession,
-  createExtensionRuntime,
-  createFindToolDefinition,
-  createGrepToolDefinition,
-  createLsToolDefinition,
-  createReadToolDefinition,
-  ModelRuntime,
-  type ResourceLoader,
-  SessionManager,
-  SettingsManager,
-  type ToolDefinition,
-} from "@earendil-works/pi-coding-agent";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { z } from "zod";
-import { PI_API_KEY, PI_AUTH_FILE, PI_MODEL, PI_PROVIDER, piModel } from "./env";
+import { clis, environment } from "./cli";
+import { type Model, REVIEW_MODELS } from "./env";
 import { type Agent, type Note, Reply, Review } from "./types";
 
 const prompt = (name: string) => Bun.file(new URL(`../prompts/${name}.md`, import.meta.url)).text();
 const [reviewInstructions, replyInstructions] = await Promise.all([prompt("review"), prompt("reply")]);
-
-const modelRuntime = await ModelRuntime.create({
-  credentials: PI_API_KEY ? new InMemoryCredentialStore() : undefined,
-  authPath: PI_AUTH_FILE,
-  modelsPath: null,
-  refreshOnCreate: false,
-});
-if (PI_API_KEY) await modelRuntime.setRuntimeApiKey(PI_PROVIDER, PI_API_KEY);
-const model = piModel(modelRuntime);
-if (!PI_API_KEY && (await modelRuntime.checkAuth(PI_PROVIDER))?.type !== "oauth") {
-  throw new Error(
-    `No Pi subscription login for ${PI_PROVIDER} in ${PI_AUTH_FILE}. See README.md for subscription setup, or set PI_API_KEY.`,
-  );
-}
 
 async function run<T>(
   dir: string,
   prompt: string,
   schema: z.ZodType<T>,
   signal?: AbortSignal,
-  retry = true,
-): Promise<T> {
-  const start = Date.now();
-  const format = `Return only a JSON object matching this schema, without Markdown fences or other text:\n${JSON.stringify(z.toJSONSchema(schema, { target: "draft-7" }))}`;
-  signal?.throwIfAborted();
+): Promise<T & { model: string }> {
   dir = await realpath(dir);
-  const resourceLoader: ResourceLoader = {
-    getExtensions: () => ({ extensions: [], errors: [], runtime: createExtensionRuntime() }),
-    getSkills: () => ({ skills: [], diagnostics: [] }),
-    getPrompts: () => ({ prompts: [], diagnostics: [] }),
-    getThemes: () => ({ themes: [], diagnostics: [] }),
-    getAgentsFiles: () => ({ agentsFiles: [] }),
-    getSystemPrompt: () => `You are a code review assistant. ${format}`,
-    getSystemPromptSource: () => undefined,
-    getAppendSystemPrompt: () => [],
-    getAppendSystemPromptSources: () => [],
-    extendResources: () => {},
-    reload: async () => {},
-  };
-  // biome-ignore lint/suspicious/noExplicitAny: Pi's tools have different schemas, and Pi types a mixed list as ToolDefinition<any, any>
-  const definitions: ToolDefinition<any, any>[] = [
-    createReadToolDefinition(dir),
-    createGrepToolDefinition(dir),
-    createFindToolDefinition(dir),
-    createLsToolDefinition(dir),
-  ];
-  const { session } = await createAgentSession({
-    cwd: dir,
-    model,
-    modelRuntime,
-    resourceLoader,
-    sessionManager: SessionManager.inMemory(dir),
-    settingsManager: SettingsManager.inMemory({ enableInstallTelemetry: false }),
-    tools: definitions.map((tool) => tool.name),
-    customTools: definitions.map((tool): typeof tool => ({
-      ...tool,
-      async execute(id, params: { path?: string }, signal, onUpdate, ctx) {
-        const path = await realpath(resolve(dir, params.path ?? "."));
-        if (path !== dir && !path.startsWith(dir + sep)) throw new Error("Path is outside the checkout");
-        return tool.execute(id, { ...params, path }, signal, onUpdate, ctx);
-      },
-    })),
-  });
-  const cancellation = AbortSignal.any([AbortSignal.timeout(10 * 60_000), ...(signal ? [signal] : [])]);
-  const abort = () => {
-    void session.abort();
-  };
-  cancellation.addEventListener("abort", abort, { once: true });
-  let out: string;
-  let last: AssistantMessage | undefined;
-  const unsubscribe = session.subscribe((event) => {
-    if (event.type === "message_end" && event.message.role === "assistant") last = event.message;
-  });
+  const text = `You are a code review assistant. The pull request's checkout is at ${dir}; read its files by absolute path. Change nothing.\n\n${prompt}\n\nReturn only a JSON object matching the given schema.`;
+  const failures: string[] = [];
+  for (const model of REVIEW_MODELS) {
+    try {
+      return { ...(await attempt(model, dir, text, schema, signal)), model: model.name };
+    } catch (e) {
+      signal?.throwIfAborted();
+      const reason = e instanceof Error ? e.message : String(e);
+      console.log(`${model.name} failed: ${reason}`);
+      failures.push(`${model.name}: ${reason}`);
+    }
+  }
+  throw new Error(`Every model failed:\n${failures.join("\n")}`);
+}
+
+async function attempt<T>(model: Model, dir: string, prompt: string, schema: z.ZodType<T>, signal?: AbortSignal) {
+  for (let retry = false; ; retry = true) {
+    const start = Date.now();
+    const output = await invoke(model, dir, prompt, schema, signal).catch((e) => {
+      if (e instanceof SyntaxError) return e.message;
+      throw e;
+    });
+    const parsed = schema.safeParse(output);
+    if (parsed.success) {
+      console.log(`${model.name} done in ${Date.now() - start}ms`);
+      return parsed.data;
+    }
+    if (retry) throw new Error(`no valid output: ${JSON.stringify(output)}`);
+    console.log(`${model.name} gave no valid output, retrying`);
+  }
+}
+
+async function invoke(model: Model, dir: string, prompt: string, schema: z.ZodType, signal?: AbortSignal) {
+  const spec = clis[model.cli];
+  const work = await realpath(await mkdtemp(join(tmpdir(), "reviewer-")));
   try {
+    const invocation = {
+      dir,
+      work,
+      id: model.id,
+      schema: JSON.stringify(z.toJSONSchema(schema, { target: "draft-7" })),
+      schemaFile: join(work, "schema.json"),
+      outFile: join(work, "output.json"),
+    };
+    await Promise.all([
+      Bun.write(invocation.schemaFile, invocation.schema),
+      Bun.write(join(work, "prompt.md"), prompt),
+    ]);
+    const cancellation = AbortSignal.any([AbortSignal.timeout(10 * 60_000), ...(signal ? [signal] : [])]);
+    console.log(`${model.name} started in ${dir}, prompt ${prompt.length} chars`);
+    const child = Bun.spawn(spec.command(invocation), {
+      cwd: work,
+      env: environment(model.cli),
+      stdin: new Blob([prompt]),
+      stdout: "pipe",
+      stderr: "pipe",
+      signal: cancellation,
+    });
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
     cancellation.throwIfAborted();
-    console.log(`pi started in ${dir}, prompt ${prompt.length} chars`);
-    await session.prompt(`${prompt}\n\n${format}`);
-    cancellation.throwIfAborted();
-    if (last?.stopReason !== "stop")
-      throw new Error(last?.errorMessage || `Pi stopped: ${last?.stopReason ?? "no response"}`);
-    out = session.getLastAssistantText() ?? "";
+    if (code !== 0) throw new Error(`exited ${code}: ${(stderr || stdout).trim().slice(-2000)}`);
+    return await spec.output(stdout, invocation);
   } finally {
-    cancellation.removeEventListener("abort", abort);
-    unsubscribe();
-    session.dispose();
+    await rm(work, { recursive: true, force: true });
   }
-  let json: unknown;
-  try {
-    json = JSON.parse(out);
-  } catch {}
-  const parsed = schema.safeParse(json);
-  if (!parsed.success) {
-    if (!retry) throw new Error(`pi returned no valid output: ${out}`);
-    console.log("pi gave no valid output, retrying");
-    return run(dir, prompt, schema, signal, false);
-  }
-  console.log(`pi done: model ${PI_MODEL}, ${Date.now() - start}ms`);
-  return parsed.data;
 }
 
 const notes = (conversation: Note[]) =>

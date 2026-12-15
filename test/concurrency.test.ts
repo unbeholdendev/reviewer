@@ -5,7 +5,7 @@ import { CONCURRENCY } from "../src/env";
 import opened from "./fixtures/pull_request.opened.json";
 
 const checkout = { dir: "/wt", diff: "", log: "", rules: "" };
-const review = { summary: "", recommendation: "looks-good", comments: [], addressed: [] };
+const review = { summary: "", recommendation: "looks-good", comments: [], addressed: [], model: "codex/m" };
 
 test("at most CONCURRENCY jobs run at once under a burst of webhooks", async () => {
   let running = 0,

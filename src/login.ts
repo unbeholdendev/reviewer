@@ -1,68 +1,34 @@
-import { randomUUID } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
-import { createInterface } from "node:readline/promises";
-import { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { PI_API_KEY, PI_AUTH_FILE, PI_PROVIDER, piModel } from "./env";
+import { mkdir } from "node:fs/promises";
+import { clis, environment, home } from "./cli";
+import { type Cli, REVIEW_MODELS } from "./env";
+
+async function subscribed(cli: Cli) {
+  const child = Bun.spawn(clis[cli].status, { env: environment(cli), stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  try {
+    return code === 0 && clis[cli].subscribed({ stdout, stderr });
+  } catch {
+    return false;
+  }
+}
 
 async function main() {
-  if (PI_API_KEY) {
-    console.log("Using PI_API_KEY; skipping subscription login.");
-    return;
-  }
-  const runtime = await ModelRuntime.create({ authPath: PI_AUTH_FILE, modelsPath: null, refreshOnCreate: false });
-  piModel(runtime);
-  if ((await runtime.checkAuth(PI_PROVIDER))?.type === "oauth") {
-    try {
-      if (await runtime.getAuth(PI_PROVIDER, { signal: AbortSignal.timeout(60_000) })) {
-        console.log(`Saved ${PI_PROVIDER} login is ready.`);
-        return;
-      }
-    } catch {
-      console.log(`Saved ${PI_PROVIDER} login could not be refreshed; sign in again.`);
+  for (const cli of new Set(REVIEW_MODELS.map((model) => model.cli))) {
+    await mkdir(home(cli), { recursive: true, mode: 0o700 });
+    if (await subscribed(cli)) {
+      console.log(`${cli}: subscription sign-in is ready.`);
+      continue;
     }
-  }
-  if (!process.stdin.isTTY || !process.stdout.isTTY) {
-    throw new Error("Subscription login required. Run ./deploy.sh in an interactive terminal.");
-  }
-  const deviceFile = join(dirname(PI_AUTH_FILE), "device-id");
-  try {
-    await writeFile(deviceFile, randomUUID(), { flag: "wx", mode: 0o600 });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-  }
-  const deviceId = (await readFile(deviceFile, "utf8")).trim();
-  const terminal = createInterface({ input: process.stdin, output: process.stdout });
-  const controller = new AbortController();
-  const cancel = () => controller.abort();
-  terminal.once("SIGINT", cancel);
-  terminal.once("close", cancel);
-  process.once("SIGINT", cancel);
-  try {
-    await runtime.login(
-      PI_PROVIDER,
-      "oauth",
-      {
-        signal: controller.signal,
-        prompt(request) {
-          if (request.type !== "text" && request.type !== "manual_code")
-            throw new Error("This login requires Pi's interactive CLI.");
-          return terminal.question(`${request.message} `, { signal: request.signal ?? controller.signal });
-        },
-        notify(event) {
-          if ("message" in event) console.log(event.message);
-          if (event.type === "auth_url") console.log(`${event.instructions ?? ""}\n${event.url}`);
-          if (event.type === "device_code") console.log(`Open ${event.verificationUri} and enter ${event.userCode}`);
-          if (event.type === "info") for (const link of event.links ?? []) console.log(link.url);
-        },
-      },
-      { getDeviceId: () => deviceId },
-    );
-    console.log(`Saved ${PI_PROVIDER} subscription login.`);
-  } finally {
-    process.off("SIGINT", cancel);
-    terminal.off("close", cancel);
-    terminal.close();
+    if (!process.stdin.isTTY || !process.stdout.isTTY)
+      throw new Error(`${cli}: subscription sign-in required. Run ./deploy.sh in an interactive terminal.`);
+    console.log(`${cli}: sign in with your subscription account.`);
+    await Bun.spawn(clis[cli].login, { env: environment(cli), stdio: ["inherit", "inherit", "inherit"] }).exited;
+    if (!(await subscribed(cli))) throw new Error(`${cli}: no subscription sign-in after login.`);
+    console.log(`${cli}: signed in.`);
   }
 }
 

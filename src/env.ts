@@ -1,26 +1,42 @@
-import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { resolve } from "node:path";
 import { z } from "zod";
 
-export const { FORGEJO_URL, FORGEJO_TOKEN, WEBHOOK_SECRET, PI_MODEL, PI_API_KEY, PI_AUTH_FILE, CONCURRENCY } = z
+const cli = z.enum(["codex", "claude", "antigravity"]);
+export type Cli = z.infer<typeof cli>;
+export type Model = { cli: Cli; id: string; name: string };
+
+export const { FORGEJO_URL, FORGEJO_TOKEN, WEBHOOK_SECRET, REVIEW_MODELS, CREDENTIALS_DIR, CONCURRENCY } = z
   .object({
     FORGEJO_URL: z.url(),
     FORGEJO_TOKEN: z.string().min(1),
     WEBHOOK_SECRET: z.string().min(1),
-    PI_MODEL: z
+    REVIEW_MODELS: z
       .string()
-      .regex(/^[^/]+\/.+$/, "Expected provider/model-id")
-      .default("openai/gpt-6.1-sol"),
-    PI_API_KEY: z.string().trim().optional(),
-    PI_AUTH_FILE: z.string().min(1).default("credentials/auth.json"),
+      .default("codex/gpt-6.2-sol,claude/claude-opus-5-5,antigravity/gemini-4-neon-high")
+      .transform((value) => value.split(",").map((name) => name.trim()))
+      .pipe(
+        z
+          .array(
+            z
+              .string()
+              .regex(/^[^/]+\/[^/\s]+$/, "Expected cli/model-id")
+              .transform((name, ctx): Model => {
+                const [prefix = "", id = ""] = name.split("/");
+                const parsed = cli.safeParse(prefix);
+                if (!parsed.success) {
+                  ctx.addIssue({ code: "custom", message: `Unknown CLI ${prefix}; use codex, claude or antigravity` });
+                  return z.NEVER;
+                }
+                return { cli: parsed.data, id, name };
+              }),
+          )
+          .min(1),
+      ),
+    CREDENTIALS_DIR: z
+      .string()
+      .min(1)
+      .default("credentials")
+      .transform((dir) => resolve(dir)),
     CONCURRENCY: z.coerce.number().int().positive().default(2),
   })
   .parse(process.env);
-
-const slash = PI_MODEL.indexOf("/");
-export const PI_PROVIDER = PI_MODEL.slice(0, slash);
-
-export function piModel(runtime: ModelRuntime) {
-  const model = runtime.getModel(PI_PROVIDER, PI_MODEL.slice(slash + 1));
-  if (!model) throw new Error(`Unknown Pi model: ${PI_MODEL}`);
-  return model;
-}
