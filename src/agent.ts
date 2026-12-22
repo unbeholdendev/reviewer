@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { clis, environment } from "./cli";
-import { type Model, REVIEW_MODELS } from "./env";
+import { type Model, reviewModels } from "./env";
 import { type Agent, type Note, Reply, Review } from "./types";
 
 const prompt = (name: string) => Bun.file(new URL(`../prompts/${name}.md`, import.meta.url)).text();
@@ -18,7 +18,7 @@ async function run<T>(
   dir = await realpath(dir);
   const text = `You are a code review assistant. The pull request's checkout is at ${dir}; read its files by absolute path. Change nothing.\n\n${prompt}\n\nReturn only a JSON object matching the given schema.`;
   const failures: string[] = [];
-  for (const model of REVIEW_MODELS) {
+  for (const model of await reviewModels()) {
     try {
       return { ...(await attempt(model, dir, text, schema, signal)), model: model.name };
     } catch (e) {

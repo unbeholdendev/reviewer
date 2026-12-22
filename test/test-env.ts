@@ -1,3 +1,6 @@
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 export const secret = "test-secret";
 
 Object.assign(process.env, {
@@ -5,5 +8,5 @@ Object.assign(process.env, {
   FORGEJO_TOKEN: "forgejo-token",
   WEBHOOK_SECRET: secret,
   REVIEW_MODELS: "codex/test-codex,claude/test-claude,antigravity/test-agy",
-  CREDENTIALS_DIR: "/credentials-test",
+  CREDENTIALS_DIR: join(tmpdir(), `reviewer-credentials-test-${crypto.randomUUID()}`),
 });

@@ -13,7 +13,7 @@ This is a mirror of my self-hosted repo.
 - Skips PRs labelled `no-review`, and lockfiles and vendored code.
 - Reacts 👀 when it starts.
 - Ends every comment with the model that wrote it.
-- Tries the models in `REVIEW_MODELS` in order. If one fails, hits a limit, returns invalid output twice or runs for 10 minutes, the next one takes over.
+- Tries the models in `REVIEW_MODELS`, or the [`models` file](#switching-models), in order. If one fails, hits a limit, returns invalid output twice or runs for 10 minutes, the next one takes over.
 
 Fix state comes from the bot's review footer. A cited SHA must identify one commit in the reviewed range. Older reviews still mark where the next review starts. Older "Fixed in …" replies stay visible, and their findings may be reviewed again unless the thread was resolved in Forgejo.
 
@@ -64,7 +64,7 @@ services:
     build: !reset null
 ```
 
-`deploy.sh` runs `bun src/login.ts` in a one-off container. For each CLI in `REVIEW_MODELS` it checks the saved sign-in and, if it is missing or not a subscription, runs that CLI's own login:
+`deploy.sh` runs `bun src/login.ts` in a one-off container. For each CLI in `REVIEW_MODELS`, or the `models` file if there is one, it checks the saved sign-in and, if it is missing or not a subscription, runs that CLI's own login:
 
 - Codex: `codex login --device-auth` prints a URL and a code. Device code sign-in must be allowed in your ChatGPT security settings.
 - Claude Code: `claude auth login --claudeai` prints a URL. Sign in and paste the code back.
@@ -79,6 +79,16 @@ docker compose run --rm reviewer bun src/login.ts
 Compose mounts `./credentials` at `/app/credentials`, with one directory per CLI: `codex`, `claude` and `antigravity`. The CLIs refresh their tokens there, so it must stay writable. Do not commit or share it. To sign in again, remove that CLI's directory and rerun `./deploy.sh`. Your plans' limits and each provider's terms apply.
 
 Compose sets `seccomp=unconfined` because Codex's sandbox needs user namespaces, which Docker's default seccomp profile blocks. On hosts that restrict unprivileged user namespaces, such as Ubuntu 24.04 with AppArmor, also add `apparmor=unconfined`. Without the sandbox, Codex's commands fail and it reviews from the diff alone.
+
+### Switching models
+
+To switch models without a restart, put a list in the `REVIEW_MODELS` format in a file called `models` in `CREDENTIALS_DIR`. It replaces `REVIEW_MODELS` from the next review or reply. With Compose:
+
+```sh
+docker compose exec reviewer sh -c 'echo claude/claude-opus-5-5 > /app/credentials/models'
+```
+
+Delete the file to go back to `REVIEW_MODELS`. If it is invalid or unreadable, the bot logs why and uses `REVIEW_MODELS`. A newly listed CLI must already be signed in. The eval scripts follow the file too.
 
 ## Development
 
@@ -100,7 +110,7 @@ Run the five real-model cases separately from the offline tests:
 bun eval/review.ts
 ```
 
-This calls `agent.review` with the current prompts, `REVIEW_MODELS` and the sign-ins in `CREDENTIALS_DIR`. It uses your subscriptions' limits. Each printed review names the model that wrote it. `bun eval/review.ts --help` needs no credentials.
+This calls `agent.review` with the current prompts, `REVIEW_MODELS` (or the `models` file) and the sign-ins in `CREDENTIALS_DIR`. It uses your subscriptions' limits. Each printed review names the model that wrote it. `bun eval/review.ts --help` needs no credentials.
 
 The eval creates local Git repositories, generates diffs and commit logs, and removes each checkout after the review, including on errors. It does not contact Forgejo or fetch Git repositories. Missing Forgejo-only environment variables get inert defaults; model and auth settings are unchanged. Case names and expected findings stay outside the model's input.
 

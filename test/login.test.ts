@@ -162,6 +162,19 @@ test("only the configured CLIs are checked", async () => {
   }
 });
 
+test("the CLIs in the models file are the ones checked", async () => {
+  const dir = await setup();
+  try {
+    await save(dir, "claude", "subscription");
+    await Bun.write(join(dir, "credentials", "models"), "claude/a\n");
+    const { code, calls } = await login(dir);
+    expect(code).toBe(0);
+    expect(calls).toEqual(["claude auth status"]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("deployment pulls or builds, checks login, then starts; failures never start the service", async () => {
   const dir = await mkdtemp(join(tmpdir(), "reviewer-deploy-test-"));
   try {

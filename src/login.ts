@@ -1,6 +1,6 @@
 import { mkdir } from "node:fs/promises";
 import { clis, environment, home } from "./cli";
-import { type Cli, REVIEW_MODELS } from "./env";
+import { type Cli, reviewModels } from "./env";
 
 async function subscribed(cli: Cli) {
   const child = Bun.spawn(clis[cli].status, { env: environment(cli), stdin: "ignore", stdout: "pipe", stderr: "pipe" });
@@ -17,7 +17,7 @@ async function subscribed(cli: Cli) {
 }
 
 async function main() {
-  for (const cli of new Set(REVIEW_MODELS.map((model) => model.cli))) {
+  for (const cli of new Set((await reviewModels()).map((model) => model.cli))) {
     await mkdir(home(cli), { recursive: true, mode: 0o700 });
     if (await subscribed(cli)) {
       console.log(`${cli}: subscription sign-in is ready.`);

@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { chmod, mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +7,8 @@ import "./test-env";
 const root = await realpath(await mkdtemp(join(tmpdir(), "reviewer-agent-test-")));
 const bin = join(root, "bin");
 const dir = join(root, "checkout");
+const credentials = process.env.CREDENTIALS_DIR ?? "";
+const modelsFile = join(credentials, "models");
 const checkout = { dir, diff: "the diff", log: "the commits", rules: "base rules", incremental: true };
 await mkdir(dir);
 await mkdir(bin);
@@ -24,6 +26,7 @@ calls.push({ name, args, cwd: process.cwd(), env: process.env, stdin });
 await Bun.write(root + "/calls.json", JSON.stringify(calls));
 const steps = (await Bun.file(root + "/plan.json").json())[name] ?? [{ code: 1 }];
 const step = steps[Math.min(index, steps.length - 1)];
+if (step.models) await Bun.write(${JSON.stringify(modelsFile)}, step.models);
 if (step.hang) await new Promise(() => {});
 if (name === "codex" && step.output !== undefined)
   await Bun.write(args[args.indexOf("--output-last-message") + 1], typeof step.output === "string" ? step.output : JSON.stringify(step.output));
@@ -38,14 +41,15 @@ process.env.PATH = `${bin}:${process.env.PATH}`;
 const { agent } = await import("../src/agent");
 
 type Call = { name: string; args: string[]; cwd: string; env: Record<string, string>; stdin: string };
-type Step = { output?: unknown; code?: number; error?: string; hang?: boolean };
+type Step = { output?: unknown; code?: number; error?: string; hang?: boolean; models?: string };
 const plan = (steps: Record<string, Step[]>) => Bun.write(join(root, "plan.json"), JSON.stringify(steps));
 const calls = async (): Promise<Call[]> => Bun.file(join(root, "calls.json")).json();
 const reply = () => agent.reply(checkout, "Why?", undefined, [], "bot");
 const review = { summary: "Fine.", recommendation: "looks-good" as const, comments: [], addressed: [] };
 
 beforeEach(() => Bun.write(join(root, "calls.json"), "[]"));
-afterAll(() => rm(root, { recursive: true, force: true }));
+afterEach(() => rm(modelsFile, { recursive: true, force: true }));
+afterAll(() => Promise.all([root, credentials].map((path) => rm(path, { recursive: true, force: true }))));
 
 test("the first model answers, outside the checkout and without the server's secrets", async () => {
   await plan({ codex: [{ output: { body: "Because." } }] });
@@ -57,7 +61,7 @@ test("the first model answers, outside the checkout and without the server's sec
   expect(call?.args.join(" ")).toContain(`${JSON.stringify(dir)}="read"`);
   expect(call?.stdin).toContain(`checkout is at ${dir}`);
   expect(call?.stdin).toContain("Why?");
-  expect(call?.env.CODEX_HOME).toBe(join(process.env.CREDENTIALS_DIR ?? "", "codex"));
+  expect(call?.env.CODEX_HOME).toBe(join(credentials, "codex"));
   expect(call?.env.HOME).toBe(call?.env.CODEX_HOME);
   expect(JSON.stringify(call?.env)).not.toContain(process.env.FORGEJO_TOKEN!);
 });
@@ -160,4 +164,54 @@ test("review and reply prompts are built exactly", async () => {
     stdin.slice(stdin.indexOf("Change nothing.\n\n") + 17, stdin.lastIndexOf("\n\nReturn only a JSON object")),
   );
   expect(prompts).toEqual(expected);
+});
+
+test("the models file overrides REVIEW_MODELS from the next call until it is removed", async () => {
+  await plan({ codex: [{ output: { body: "Codex." } }], claude: [{ output: { body: "Claude." } }] });
+  await Bun.write(modelsFile, "claude/override\n");
+  expect(await reply()).toEqual({ body: "Claude.", model: "claude/override" });
+  await Bun.write(modelsFile, "codex/changed,claude/override\n");
+  expect(await reply()).toEqual({ body: "Codex.", model: "codex/changed" });
+  await Bun.write(modelsFile, "claude/override");
+  const signal = new AbortController().signal;
+  await plan({ claude: [{ output: review }] });
+  expect(await agent.review(checkout, false, [], [], signal)).toEqual({ ...review, model: "claude/override" });
+  await rm(modelsFile);
+  await plan({ codex: [{ output: { body: "Codex." } }] });
+  const log = spyOn(console, "log");
+  try {
+    expect(await reply()).toEqual({ body: "Codex.", model: "codex/test-codex" });
+    expect(log.mock.calls.join("\n")).not.toContain(modelsFile);
+  } finally {
+    log.mockRestore();
+  }
+});
+
+test("an invalid, empty or unreadable models file logs why and falls back to REVIEW_MODELS", async () => {
+  await plan({ codex: [{ output: { body: "Codex." } }] });
+  const cases = [
+    [() => Bun.write(modelsFile, "openai/gpt\n"), "Unknown CLI openai"],
+    [() => Bun.write(modelsFile, ""), "Expected cli/model-id"],
+    [() => mkdir(modelsFile, { recursive: true }), "Directories cannot be read"],
+  ] as const;
+  for (const [write, reason] of cases) {
+    await rm(modelsFile, { recursive: true, force: true });
+    await write();
+    const log = spyOn(console, "log");
+    try {
+      expect(await reply()).toEqual({ body: "Codex.", model: "codex/test-codex" });
+      const lines = log.mock.calls.map(String).filter((line) => line.includes(modelsFile));
+      expect(lines).toEqual([expect.stringContaining(reason)]);
+      expect(lines[0]).not.toContain("\n");
+    } finally {
+      log.mockRestore();
+    }
+  }
+});
+
+test("a running job keeps its list when the models file changes", async () => {
+  await Bun.write(modelsFile, "codex/first,claude/second");
+  await plan({ codex: [{ code: 1, models: "antigravity/later" }], claude: [{ output: { body: "Claude." } }] });
+  expect(await reply()).toEqual({ body: "Claude.", model: "claude/second" });
+  expect(await Bun.file(modelsFile).text()).toBe("antigravity/later");
 });

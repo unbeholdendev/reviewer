@@ -63,7 +63,7 @@ async function main() {
     if (args.length !== 1 || args[0] !== "--help") throw new Error("Usage: bun eval/review.ts [--help]");
     console.log(`Usage: bun eval/review.ts
 
-Runs five real-model review cases using REVIEW_MODELS and the sign-ins in CREDENTIALS_DIR.
+Runs five real-model review cases using REVIEW_MODELS (or the models file) and the sign-ins in CREDENTIALS_DIR.
 Uses local temporary Git repositories; no Forgejo or Git network calls.
 Prints actual reviews and deterministic scoring failures. Exits nonzero on failures or errors.
 Run offline fixture/scoring checks with: bun test eval/review.test.ts`);
