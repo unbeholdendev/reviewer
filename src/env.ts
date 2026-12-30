@@ -32,7 +32,7 @@ export const { FORGEJO_URL, FORGEJO_TOKEN, WEBHOOK_SECRET, REVIEW_MODELS, CREDEN
     FORGEJO_URL: z.url(),
     FORGEJO_TOKEN: z.string().min(1),
     WEBHOOK_SECRET: z.string().min(1),
-    REVIEW_MODELS: models.prefault("codex/gpt-6.2-sol,claude/claude-opus-5-5,antigravity/gemini-4-neon-high"),
+    REVIEW_MODELS: models.prefault("codex/gpt-6.2-sol,claude/claude-opus-5-6,antigravity/gemini-4-neon-high"),
     CREDENTIALS_DIR: z
       .string()
       .min(1)

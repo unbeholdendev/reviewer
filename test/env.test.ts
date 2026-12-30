@@ -26,14 +26,14 @@ test("the default models are Codex, then Claude, then Antigravity", () => {
   expect(exitCode).toBe(0);
   expect(JSON.parse(stdout)).toEqual([
     { cli: "codex", id: "gpt-6.2-sol", name: "codex/gpt-6.2-sol" },
-    { cli: "claude", id: "claude-opus-5-5", name: "claude/claude-opus-5-5" },
+    { cli: "claude", id: "claude-opus-5-6", name: "claude/claude-opus-5-6" },
     { cli: "antigravity", id: "gemini-4-neon-high", name: "antigravity/gemini-4-neon-high" },
   ]);
 });
 
 test("models are cli/model-id pairs from a known CLI", () => {
-  expect(JSON.parse(start({ REVIEW_MODELS: " claude/claude-opus-5-5 " }).stdout)).toEqual([
-    { cli: "claude", id: "claude-opus-5-5", name: "claude/claude-opus-5-5" },
+  expect(JSON.parse(start({ REVIEW_MODELS: " claude/claude-opus-5-6 " }).stdout)).toEqual([
+    { cli: "claude", id: "claude-opus-5-6", name: "claude/claude-opus-5-6" },
   ]);
   for (const REVIEW_MODELS of ["gpt-5.4", "codex/", "openai/gpt-6.2-sol", "codex/a,", "codex/a/b", ""]) {
     const { exitCode, stderr } = start({ REVIEW_MODELS });

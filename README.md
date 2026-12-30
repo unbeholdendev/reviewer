@@ -40,7 +40,7 @@ Run the bot in a dedicated container with only the credentials and repositories 
    | `FORGEJO_URL` | your Forgejo, e.g. `https://forgejo.example.com` |
    | `FORGEJO_TOKEN` | the bot user's token |
    | `WEBHOOK_SECRET` | any random string |
-   | `REVIEW_MODELS` | comma-separated `cli/model-id` pairs, tried in order. `cli` is `codex`, `claude` or `antigravity`. Default `codex/gpt-6.2-sol,claude/claude-opus-5-5,antigravity/gemini-4-neon-high` |
+   | `REVIEW_MODELS` | comma-separated `cli/model-id` pairs, tried in order. `cli` is `codex`, `claude` or `antigravity`. Default `codex/gpt-6.2-sol,claude/claude-opus-5-6,antigravity/gemini-4-neon-high` |
    | `CREDENTIALS_DIR` | where sign-ins are saved, default `credentials` |
    | `CONCURRENCY` | reviews at once, default 2 |
 
@@ -85,7 +85,7 @@ Compose sets `seccomp=unconfined` because Codex's sandbox needs user namespaces,
 To switch models without a restart, put a list in the `REVIEW_MODELS` format in a file called `models` in `CREDENTIALS_DIR`. It replaces `REVIEW_MODELS` from the next review or reply. With Compose:
 
 ```sh
-docker compose exec reviewer sh -c 'echo claude/claude-opus-5-5 > /app/credentials/models'
+docker compose exec reviewer sh -c 'echo claude/claude-opus-5-6 > /app/credentials/models'
 ```
 
 Delete the file to go back to `REVIEW_MODELS`. If it is invalid or unreadable, the bot logs why and uses `REVIEW_MODELS`. A newly listed CLI must already be signed in. The eval scripts follow the file too.
